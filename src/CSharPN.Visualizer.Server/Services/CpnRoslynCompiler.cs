@@ -66,8 +66,6 @@ public sealed class CpnRoslynCompiler : ICpnCompiler
         global using System.Threading.Tasks;
         """);
 
-    public CompileResult Compile(string source) => Compile([source]);
-
     public CompileResult Compile(IReadOnlyList<string> sources)
     {
         // Parse each file and drop any that use top-level statements (a driver

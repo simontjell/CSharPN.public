@@ -18,7 +18,10 @@ public sealed record PortInfo(string PlaceName, PortType Direction);
 // ── PortType ──────────────────────────────────────────────────────────────────
 
 /// <summary>
-/// Direction of a port place in a hierarchical CPN (Jensen Vol. 2 §2).
+/// Direction of a port place in a hierarchical CPN (Jensen &amp; Kristensen 2009, Chapter 5;
+/// the port types of CPN Tools). It restricts the arcs the sub-page may connect to the port:
+/// the page only takes tokens from an <see cref="In"/> port and only adds tokens to an
+/// <see cref="Out"/> port (<see cref="HierarchicalCpnModel.AddSubPage"/> checks this).
 /// </summary>
 public enum PortType
 {
@@ -74,6 +77,27 @@ public abstract class CpnPage : CpnModel
     /// <summary>The port places of this page.</summary>
     internal IEnumerable<IPlace> PortPlaces => _portPlaces.Keys;
 
+    /// <summary>
+    /// Throws when a transition of the page uses a port against its direction: adds tokens to
+    /// an <see cref="PortType.In"/> port or removes tokens from an <see cref="PortType.Out"/> port.
+    /// </summary>
+    internal void CheckPortDirections()
+    {
+        foreach (var t in Transitions)
+            foreach (var arc in t.GetArcViews())
+            {
+                if (!_portPlaces.TryGetValue(arc.Place, out var port)) continue;
+                if (port == PortType.In && arc.Direction == ArcDirection.Output)
+                    throw new InvalidOperationException(
+                        $"Transition \"{t.Name}\" on page '{Name}' adds tokens to \"{arc.Place.Name}\", " +
+                        "which is an In port: the page may only take tokens from it. Declare the port with Out or InOut.");
+                if (port == PortType.Out && arc.Direction == ArcDirection.Input)
+                    throw new InvalidOperationException(
+                        $"Transition \"{t.Name}\" on page '{Name}' takes tokens from \"{arc.Place.Name}\", " +
+                        "which is an Out port: the page may only add tokens to it. Declare the port with In or InOut.");
+            }
+    }
+
     // ── Building ──────────────────────────────────────────────────────────────
 
     /// <summary>Creates and registers a local timed place.</summary>
@@ -123,6 +147,8 @@ public class HierarchicalCpnModel : TimedCpnModel
                 throw new InvalidOperationException(
                     $"Port place \"{port.Name}\" of page '{page.Name}' is not a place of model '{Name}'. " +
                     "A port is assigned to a socket by passing the parent's place to the page.");
+
+        page.CheckPortDirections();
 
         _subPages.Add(new(page, substitutionTransitionName));
         page.AttachTo(this);

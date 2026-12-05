@@ -50,8 +50,19 @@ internal interface ITimedToken
 /// <see cref="ReadyAt"/> (Jensen's <c>c@t</c> notation). The token is <em>ready</em>,
 /// i.e. can be consumed, once the global clock has reached or passed that time stamp.
 /// </summary>
-public readonly record struct Timed<T>(T Value, CpnTime ReadyAt) : ITimedToken where T : notnull
+public readonly record struct Timed<T>(T Value, CpnTime ReadyAt) : ITimedToken, IComparable<Timed<T>>
+    where T : notnull
 {
+    /// <summary>
+    /// Display order of a timed multiset: by colour, then by time stamp. A colour set without
+    /// a natural order is ordered by its text.
+    /// </summary>
+    public int CompareTo(Timed<T> other)
+    {
+        int byColour = ColourOrder.Compare(Value, other.Value);
+        return byColour != 0 ? byColour : ReadyAt.CompareTo(other.ReadyAt);
+    }
+
     /// <summary>Creates a token that becomes available at absolute time <paramref name="time"/>.</summary>
     public static Timed<T> At(T value, int time) => new(value, new CpnTime(time));
 

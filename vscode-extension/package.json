@@ -9,7 +9,7 @@
   "categories": ["Other"],
   "activationEvents": ["onLanguage:csharp"],
   "main": "./extension.js",
-  "repository": { "url": "https://github.com/simontjell/CSharPN/" },
+  "repository": { "url": "https://github.com/simontjell/CSharPN.public/" },
   "contributes": {
     "commands": [
       {

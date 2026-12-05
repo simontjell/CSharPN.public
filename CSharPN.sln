@@ -23,8 +23,6 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "CSharPN.Wasm", "src\CSharPN
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "UserApi", "examples\UserApi\UserApi.csproj", "{A1B2C3D4-0010-0010-0010-000000000010}"
 EndProject
-Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "private-examples", "private-examples", "{F69D879C-2CD2-024F-9673-EDBDFAC39B02}"
-EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{0AB3BF05-4346-4AA6-1389-037BE0695223}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "CSharPN.Visualizer.Tests", "tests\CSharPN.Visualizer.Tests\CSharPN.Visualizer.Tests.csproj", "{7C9FA8C0-6075-4066-9158-08D2F2C9F108}"

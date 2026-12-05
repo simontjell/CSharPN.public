@@ -15,7 +15,7 @@ builder.Services.AddScoped<ModelCatalog>();
 // Singleton: Roslyn metadata references are expensive to build; share across tabs.
 builder.Services.AddSingleton<ICpnCompiler, CpnRoslynCompiler>();
 
-// Singleton: file watcher for hot-reload of model .cs files from the hot/ directory.
+// Singleton: watches the model file given to serve.sh and hot-reloads it on save.
 builder.Services.AddSingleton<ModelFileWatcher>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ModelFileWatcher>());
 

@@ -18,14 +18,17 @@ namespace HierarchicalExamples;
 //   ├── Port In:  B  (acks arrive)
 //   ├── Port Out: A  (packets depart)
 //   └── Local places: NextToSend
-//       Transitions: SendPacket, LosePacket,
+//       Transitions: SendPacket, LoseAck,
 //                    ReceiveAck_Correct, ReceiveAck_Dup
 //
 //   ReceiverPage (CpnPage)
 //   ├── Port In:  A  (packets arrive)
 //   ├── Port Out: B  (acks depart)
 //   └── Local places: NextRec, Received
-//       Transitions: ReceivePacket_New, ReceivePacket_Dup, LoseAck
+//       Transitions: ReceivePacket_New, ReceivePacket_Dup, LosePacket
+//
+// Loss on a channel is modelled on the page where the channel is an In port, since a page
+// only takes tokens from its In ports and only adds tokens to its Out ports.
 //
 // After AddSubPage, the HierarchicalCpnModel's flat transition list contains
 // all 7 transitions from both sub-pages; the 2 channel places are shared.
@@ -53,7 +56,6 @@ public static class HierarchicalProtocol
 
             var n = new Var<int>();
             var k = new Var<int>();
-            var p = new Var<Packet>(); // used only for consumption
 
             // Transmit (or retransmit) current packet.
             AddTransition("SendPacket")
@@ -63,9 +65,11 @@ public static class HierarchicalProtocol
                 .Output(channelA, () => new Packet(n.Val % 2, DataItems[n.Val]))
                 .Build();
 
-            // Non-deterministic packet loss on channel A.
-            AddTransition("LosePacket")
-                .Input(channelA, p)
+            // Non-deterministic ack loss on channel B: the ack never reaches the sender.
+            // (Loss is modelled where the channel is an In port; a page only takes
+            // tokens from its In ports.)
+            AddTransition("LoseAck")
+                .Input(channelB, k)
                 .Build();
 
             // Correct ack: advance NextToSend.
@@ -123,9 +127,9 @@ public static class HierarchicalProtocol
                 .Output(channelB, () => k.Val)
                 .Build();
 
-            // Non-deterministic ack loss on channel B.
-            AddTransition("LoseAck")
-                .Input(channelB, k)
+            // Non-deterministic packet loss on channel A: the packet never reaches the receiver.
+            AddTransition("LosePacket")
+                .Input(channelA, p)
                 .Build();
         }
     }

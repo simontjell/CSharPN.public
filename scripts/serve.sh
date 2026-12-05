@@ -3,7 +3,7 @@
 # serve.sh
 #
 # Starter CSharPN.Visualizer.Server (Blazor Server) til lokal udvikling.
-# Giver adgang til alle features inkl. C#-editoren (Roslyn kører server-side).
+# Giver adgang til alle features inkl. hot reload af en modelfil (Roslyn kører server-side).
 #
 # Brug:
 #   ./scripts/serve.sh [--port <port>] [<model.cs>]

@@ -83,7 +83,7 @@ fi
 if [ ! -d "$WWWROOT_DIR" ]; then
     echo "" >&2
     echo "❌ Fejl: wwwroot-mappe ikke fundet på $WWWROOT_DIR" >&2
-    echo "   Kør først med --build eller dotnet publish manuelt." >&2
+    echo "   Kør uden --no-build, eller kør dotnet publish manuelt." >&2
     exit 1
 fi
 

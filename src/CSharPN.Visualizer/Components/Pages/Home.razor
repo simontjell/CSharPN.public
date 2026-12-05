@@ -169,8 +169,7 @@
                               d="@d" class="@cls" marker-end="@marker" />
                         <path d="@d" class="arc-hit" pointer-events="all"
                               data-arc-key="@arcPathKey"
-                              data-arc-from="@arc.FromId" data-arc-to="@arc.ToId"
-                              @onclick="() => OnArcClick(arc.FromId, arc.ToId)" />
+                              data-arc-from="@arc.FromId" data-arc-to="@arc.ToId" />
                         @if (inscrip != "")
                         {
                             var (ix, iy, anchor) = ArcInscriptionPlacement(arc, epX1, epY1, epBX, epBY, bends!);
@@ -190,8 +189,7 @@
                               d="@straightD" class="@cls" marker-end="@marker" />
                         <path d="@straightD" class="arc-hit" pointer-events="all"
                               data-arc-key="@arcPathKey"
-                              data-arc-from="@arc.FromId" data-arc-to="@arc.ToId"
-                              @onclick="() => OnArcClick(arc.FromId, arc.ToId)" />
+                              data-arc-from="@arc.FromId" data-arc-to="@arc.ToId" />
                         @if (inscrip != "")
                         {
                             var (ix, iy) = ArcInscriptionPos(x1, y1, bx, by, null);
@@ -441,10 +439,7 @@
         // before this component initializes.
         if (Sim.Model != null)
         {
-            _dragOverrides = Sim.GetCurrentPageOverrides();
-            _expandedMarkings = Sim.GetCurrentExpandedMarkings();
-            _labelOffsets = Sim.GetCurrentLabelOffsets();
-            _arcBends = Sim.GetCurrentArcBends();
+            LoadPageLayoutState();
             RefreshDerived();
         }
     }
@@ -567,19 +562,13 @@
             {
                 _lastLoadedModelName = Sim.ModelName;
                 _lastPageName = Sim.CurrentPage;
-                _dragOverrides = Sim.GetCurrentPageOverrides();
-                _expandedMarkings = Sim.GetCurrentExpandedMarkings();
-                _labelOffsets = Sim.GetCurrentLabelOffsets();
-                _arcBends = Sim.GetCurrentArcBends();
+                LoadPageLayoutState();
                 _needReinitDrag = true;
             }
             if (Sim.CurrentPage != _lastPageName)
             {
                 _lastPageName = Sim.CurrentPage;
-                _dragOverrides = Sim.GetCurrentPageOverrides();
-                _expandedMarkings = Sim.GetCurrentExpandedMarkings();
-                _labelOffsets = Sim.GetCurrentLabelOffsets();
-                _arcBends = Sim.GetCurrentArcBends();
+                LoadPageLayoutState();
                 _needReinitDrag = true;
             }
             RefreshDerived();
@@ -647,10 +636,7 @@
             if (subPageName != null)
             {
                 Sim.SwitchPage(subPageName);
-                _dragOverrides = Sim.GetCurrentPageOverrides();
-                _expandedMarkings = Sim.GetCurrentExpandedMarkings();
-                _labelOffsets = Sim.GetCurrentLabelOffsets();
-                _arcBends = Sim.GetCurrentArcBends();
+                LoadPageLayoutState();
                 _needReinitDrag = true;
                 RefreshDerived();
                 return;
@@ -661,9 +647,13 @@
         if (pair.Transition != null) await OnFireBinding(pair.Transition, pair.Binding);
     }
 
-    private void OnArcClick(string fromId, string toId)
+    /// <summary>The user's layout adjustments for the page now shown.</summary>
+    private void LoadPageLayoutState()
     {
-        // TODO: arc selection for future editor mode
+        _dragOverrides    = Sim.GetCurrentPageOverrides();
+        _expandedMarkings = Sim.GetCurrentExpandedMarkings();
+        _labelOffsets     = Sim.GetCurrentLabelOffsets();
+        _arcBends         = Sim.GetCurrentArcBends();
     }
 
     private async Task ExportSvg()
@@ -764,10 +754,7 @@
         _lastFiredName = "";
         await Sim.LoadModelAsync(entry.Factory(), name);
         _panX = 0; _panY = 0;
-        _dragOverrides = Sim.GetCurrentPageOverrides();
-                _expandedMarkings = Sim.GetCurrentExpandedMarkings();
-                _labelOffsets = Sim.GetCurrentLabelOffsets();
-                _arcBends = Sim.GetCurrentArcBends();
+        LoadPageLayoutState();
         if (_jsModule != null && _selfRef != null)
             await _jsModule.InvokeVoidAsync("initDrag", _selfRef, "cpn-net-canvas");
         RefreshDerived();
@@ -1051,10 +1038,6 @@
     }
 
     private static (double x, double y) ArcInscriptionPos(
-        double x1, double y1, double x2, double y2)
-        => ArcInscriptionPos(x1, y1, x2, y2, null);
-
-    private static (double x, double y) ArcInscriptionPos(
         double x1, double y1, double x2, double y2,
         IReadOnlyList<(double X, double Y)>? waypoints)
     {
@@ -1123,13 +1106,6 @@
 
     private static string Fmt(double v)
         => v.ToString("F1", System.Globalization.CultureInfo.InvariantCulture);
-
-    private static MarkupString SvgText(string cls, string? y, string content)
-    {
-        var enc   = System.Net.WebUtility.HtmlEncode(content);
-        var yPart = y != null ? $" y=\"{y}\"" : "";
-        return (MarkupString)$"<text class=\"{cls}\"{yPart}>{enc}</text>";
-    }
 
     private static MarkupString SvgTextAttr(string cls, string attrs, string content)
     {

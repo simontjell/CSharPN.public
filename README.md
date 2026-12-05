@@ -45,10 +45,10 @@ CSharPN supports **untimed**, **timed**, and **hierarchical** CPNs within a sing
 |------|-------------|
 | `src/CSharPN.Core` | The core framework: places, transitions, arcs, multisets, simulator (untimed, timed, hierarchical). |
 | `src/CSharPN.Visualizer` | Blazor visualiser components and layout engine. |
-| `src/CSharPN.Visualizer.Server` | Blazor Server host with the server-side C# editor (Roslyn). |
+| `src/CSharPN.Visualizer.Server` | Blazor Server host; compiles a model file with Roslyn and hot-reloads it on save. |
 | `src/CSharPN.Wasm` | Blazor WebAssembly build of the visualiser. |
 | `examples/` | Classic, timed, hierarchical, and user-API example models. |
-| `tests/` | xUnit test suite for the core framework. |
+| `tests/` | xUnit test suites for the core framework and the visualiser. |
 | `tools/` | Standalone packing/test tooling. |
 | `scripts/` | Build and serve scripts. |
 | `vscode-extension/` | VS Code extension for live in-editor CPN preview. |
@@ -86,7 +86,7 @@ dotnet run --project examples/ClassicExamples
 
 ## Run the visualiser
 
-The Blazor Server visualiser (full features, including the in-browser C# editor):
+The Blazor Server visualiser (full features, including hot reload of a model file as you edit it in your own editor):
 
 ```bash
 ./scripts/serve.sh                 # http://localhost:5000

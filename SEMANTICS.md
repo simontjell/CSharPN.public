@@ -212,8 +212,12 @@ transition of the parent, enabled against the parent's clock. Hence the rules ab
 unchanged to hierarchical models; `IsEnabled`/`Occur` accept steps that mix transitions from
 different pages. Each instance of a page is its own page object, and since place and
 transition names are unique within the flattened model, instances must name their nodes
-apart. Port directions (`In`/`Out`/`InOut`) are documentation for the visualizer; they are
-not enforced on the page's arcs.
+apart.
+
+A port has a type, as in CPN Tools: the page may only take tokens from an `In` port and only
+add tokens to an `Out` port; an `InOut` port can be used both ways. `AddSubPage` rejects a
+page whose arcs go against the type of a port (`CpnPage.CheckPortDirections`). The type says
+nothing about the parent's side of the socket.
 
 ## 8. Known differences from CPN Tools
 

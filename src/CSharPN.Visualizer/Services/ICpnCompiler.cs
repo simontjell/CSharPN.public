@@ -19,8 +19,6 @@ public sealed record CompileResult(
 /// </summary>
 public interface ICpnCompiler
 {
-    CompileResult Compile(string source);
-
     /// <summary>
     /// Compiles a model that may be split across several source files (e.g.
     /// <c>Domain.cs</c> + <c>Model.cs</c>). Files using top-level statements (a driver

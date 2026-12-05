@@ -92,7 +92,7 @@ REM Check wwwroot folder
 if not exist "%WWWROOT_DIR%" (
     echo.
     echo Fejl: wwwroot-mappe ikke fundet pa %WWWROOT_DIR%
-    echo Kor først med --build eller dotnet publish manuelt.
+    echo Kor uden --no-build, eller kor dotnet publish manuelt.
     exit /b 1
 )
 

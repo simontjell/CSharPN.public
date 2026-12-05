@@ -258,7 +258,7 @@ public sealed class CpnApiHost : IAsyncDisposable
     /// <paramref name="place"/> as a JSON array (one element per token).
     /// </summary>
     public void MapGet<T>(IEndpointRouteBuilder app, string route, Place<T> place)
-        where T : notnull, IEquatable<T>
+        where T : notnull
     {
         app.MapGet(route, () => Results.Ok(Read(place)));
     }
@@ -270,7 +270,7 @@ public sealed class CpnApiHost : IAsyncDisposable
     /// </summary>
     public void MapGet<T, TRow>(
         IEndpointRouteBuilder app, string route, Place<T> place, Func<T, IEnumerable<TRow>> expand)
-        where T : notnull, IEquatable<T>
+        where T : notnull
     {
         app.MapGet(route, () => Results.Ok(Read(place, expand)));
     }
@@ -279,14 +279,14 @@ public sealed class CpnApiHost : IAsyncDisposable
     /// Takes a snapshot of a place's marking that cannot tear against a concurrent
     /// firing.  Use this instead of reading <c>place.Marking</c> directly.
     /// </summary>
-    public List<T> Read<T>(Place<T> place) where T : notnull, IEquatable<T>
+    public List<T> Read<T>(Place<T> place) where T : notnull
     {
         lock (_model.SyncRoot) return place.Marking.ToList();
     }
 
     /// <summary>Snapshot of a collection-token place, flattened to its rows.</summary>
     public List<TRow> Read<T, TRow>(Place<T> place, Func<T, IEnumerable<TRow>> expand)
-        where T : notnull, IEquatable<T>
+        where T : notnull
     {
         lock (_model.SyncRoot) return place.Marking.SelectMany(expand).ToList();
     }

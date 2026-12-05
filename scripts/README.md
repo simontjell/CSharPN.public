@@ -2,6 +2,28 @@
 
 Denne folder indeholder scripts til at bygge og deploye CSharPN projektet.
 
+## `serve.sh`
+
+Starter Blazor Server-visualizeren (`CSharPN.Visualizer.Server`) til lokal udvikling.
+
+```bash
+./scripts/serve.sh [--port <port>] [--line <n>] [<model.cs>]
+```
+
+- `--port <port>` – Port (default: `5000`)
+- `<model.cs>` – Vis kun denne model og genindlæs den, når filen gemmes. Ligger filen i et
+  projekt, bygges projektet med `dotnet build`; ellers kompileres filen direkte.
+- `--line <n>` – Cursorlinje i `model.cs`; i en fil med flere modeller vises den model,
+  hvis klasse omslutter linjen.
+- `--help` – Vis hjælp
+
+Uden modelfil vises de indbyggede eksempler med en dropdown.
+
+```bash
+./scripts/serve.sh
+./scripts/serve.sh examples/ClassicExamples/Simple.cs
+```
+
 ## `build-and-serve-wasm.sh` (Linux/macOS)
 
 Bygger og hoster Blazor WebAssembly-appen lokalt.
@@ -54,6 +76,24 @@ build-and-serve-wasm.bat
 
 REM Start uden build på port 3000
 build-and-serve-wasm.bat --port 3000 --no-build
+```
+
+## `pr-guid.sh`
+
+Bruges af preview-workflows (`deploy-preview.yml`, `cleanup-preview.yml`): beregner en
+deterministisk, men uforudsigelig mappe-id for et PR-nummer ud fra `PREVIEW_SEED`.
+
+```bash
+PREVIEW_SEED=<hex> ./scripts/pr-guid.sh <pr-nummer>
+```
+
+## `create-deploy-key.sh`
+
+Opretter SSH-nøgleparret, som workflows bruger til at skrive til Pages-repoet. Nøglen
+skrives til `~/.ssh/pages_deploy_key` (eller den angivne sti), aldrig ind i repoet.
+
+```bash
+./scripts/create-deploy-key.sh [<sti-til-nøglefil>]
 ```
 
 ## Typisk workflow

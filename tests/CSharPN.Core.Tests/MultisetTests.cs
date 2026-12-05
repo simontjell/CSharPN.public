@@ -220,9 +220,42 @@ public class MultisetTests
     [Fact]
     public void ToString_uses_CPN_ML_notation_with_explicit_counts_and_double_plus()
     {
-        // CPN Tools: 3`true++2`false; a count of 1 is shown too.
-        Multiset.Repeat(true, 3).Add(false, 2).ToString().Should().Be("3`true++2`false");
+        // CPN Tools: 2`false++3`true; a count of 1 is shown too.
+        Multiset.Repeat(true, 3).Add(false, 2).ToString().Should().Be("2`false++3`true");
         Multiset.Of(1, 2).ToString().Should().Be("1`1++1`2");
+    }
+
+    private enum Light { Red, Amber, Green }
+    private sealed record Job(int Id);
+
+    [Fact]
+    public void ToString_is_canonical_so_equal_multisets_print_the_same()
+    {
+        Multiset.Of(2, 3, 1).ToString().Should().Be("1`1++1`2++1`3");
+        Multiset.Of(2, 3, 1).ToString().Should().Be(Multiset.Of(1, 2, 3).ToString());
+        Multiset.Of(10, 9).ToString().Should().Be("1`9++1`10", "numbers are ordered as numbers, not as text");
+        Multiset.Of("b", "a", "B").ToString().Should().Be("1`\"B\"++1`\"a\"++1`\"b\"");
+        Multiset.Of(Light.Green, Light.Red).ToString().Should().Be("1`Red++1`Green");
+        Multiset.Of((2, "x"), (1, "y")).ToString().Should().Be("1`(1, y)++1`(2, x)");
+    }
+
+    [Fact]
+    public void A_colour_set_without_a_natural_order_is_ordered_by_its_text()
+    {
+        var a = Multiset.Of(new Job(2), new Job(1));
+        var b = Multiset.Of(new Job(1), new Job(2));
+        a.ToString().Should().Be(b.ToString());
+        a.Terms().Should().Equal("1`Job { Id = 1 }", "1`Job { Id = 2 }");
+    }
+
+    [Fact]
+    public void A_timed_multiset_is_ordered_by_colour_and_then_by_time_stamp()
+    {
+        var m = Multiset.Of(Timed<int>.At(2, 0), Timed<int>.At(1, 10), Timed<int>.At(1, 5));
+        m.Terms().Should().Equal("1`1@5", "1`1@10", "1`2@0");
+
+        var jobs = Multiset.Of(Timed<Job>.At(new Job(2), 0), Timed<Job>.At(new Job(1), 3));
+        jobs.Terms().Should().Equal("1`Job { Id = 1 }@3", "1`Job { Id = 2 }@0");
     }
 
     [Fact]

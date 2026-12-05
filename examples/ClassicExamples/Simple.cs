@@ -2,10 +2,6 @@ using CSharPN.Core;
 
 public class Simple : CpnModel
 {
-    public const int NumReaders = 3;
-    public const int NumWriters = 2;
-    public const int N = 3;   // total slot count; must equal NumReaders
-
     // Places
     public readonly Place<int> Input;
     public readonly Place<Result> Results;

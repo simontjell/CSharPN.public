@@ -164,8 +164,46 @@ public sealed class Multiset<T> : IEnumerable<T>, IEquatable<Multiset<T>>
     /// The terms of <see cref="ToString"/>, one per distinct colour: <c>3`true</c>, <c>2`false</c>.
     /// For displays that put each term on a line of its own, as CPN Tools does in a marking box.
     /// </summary>
+    /// <remarks>
+    /// The terms come in a canonical order (see <see cref="ColourOrder"/>), so equal multisets
+    /// print the same however they were built.
+    /// </remarks>
     public IReadOnlyList<string> Terms()
-        => _data.Select(kvp => $"{kvp.Value}`{Multiset.FormatValue(kvp.Key)}").ToList();
+        => ColourOrder.Sort(_data.Keys).Select(c => $"{_data[c]}`{Multiset.FormatValue(c)}").ToList();
+}
+
+/// <summary>
+/// The order in which the colours of a multiset are <em>shown</em>: the natural order of the
+/// colour set when it has one (<see cref="IComparable{T}"/>: numbers, strings, enums, tuples
+/// of those, time-stamped tokens), otherwise the order of the colours' text. It has no
+/// bearing on the semantics; a multiset is unordered.
+/// </summary>
+internal static class ColourOrder
+{
+    public static IReadOnlyList<T> Sort<T>(IEnumerable<T> colours) where T : notnull
+    {
+        var list = colours.ToList();
+        list.Sort(Compare);
+        return list;
+    }
+
+    public static int Compare<T>(T x, T y) where T : notnull
+    {
+        if (x is string sx && y is string sy)
+            return string.CompareOrdinal(sx, sy);   // the same order on every machine
+        if (Natural<T>.Exists)
+        {
+            try { return Comparer<T>.Default.Compare(x, y); }
+            catch (ArgumentException) { }           // e.g. a tuple with a component that has no order
+        }
+        return string.CompareOrdinal(Multiset.FormatValue(x), Multiset.FormatValue(y));
+    }
+
+    private static class Natural<T>
+    {
+        public static readonly bool Exists =
+            typeof(IComparable<T>).IsAssignableFrom(typeof(T)) || typeof(IComparable).IsAssignableFrom(typeof(T));
+    }
 }
 
 /// <summary>Non-generic factory and helper methods for <see cref="Multiset{T}"/>.</summary>
