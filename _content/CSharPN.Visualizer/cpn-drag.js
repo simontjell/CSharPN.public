@@ -464,20 +464,24 @@ export function initDrag(dotNetRef, svgId) {
         }
     };
 
-    // ── wheel: two-finger scroll = pan, ctrl+scroll = zoom (handled by Blazor) ──
+    // ── wheel: zoom about the pointer (drag the background to pan) ──────────
 
     const onWheel = e => {
-        if (e.ctrlKey) return;   // pinch-zoom → Blazor OnWheel handles it
         e.preventDefault();
         const vb = svg.viewBox.baseVal;
-        const scaleX = vb.width  / svg.clientWidth;
-        const scaleY = vb.height / svg.clientHeight;
-        const newX = vb.x + e.deltaX * scaleX;
-        const newY = vb.y + e.deltaY * scaleY;
-        svg.setAttribute('viewBox', `${newX} ${newY} ${vb.width} ${vb.height}`);
+        // The viewBox is the layout shrunk by the zoom factor (see Home.razor).
+        const layoutW = parseFloat(svg.dataset.layoutW) || vb.width;
+        const zoom    = layoutW / vb.width;
+        const newZoom = Math.min(5, Math.max(0.3, zoom * Math.exp(-e.deltaY * 0.0015)));
+        if (newZoom === zoom) return;
+        // Scaling the viewBox about the point under the pointer keeps that point in place.
+        const p = svgPt(e), k = zoom / newZoom;
+        const newX = p.x - (p.x - vb.x) * k;
+        const newY = p.y - (p.y - vb.y) * k;
+        svg.setAttribute('viewBox', `${newX} ${newY} ${vb.width * k} ${vb.height * k}`);
         clearTimeout(wheelTimer);
         wheelTimer = setTimeout(() => {
-            dotNetRef.invokeMethodAsync('UpdatePan', newX, newY).catch(() => {});
+            dotNetRef.invokeMethodAsync('UpdateView', newZoom, newX, newY).catch(() => {});
         }, 150);
     };
 
