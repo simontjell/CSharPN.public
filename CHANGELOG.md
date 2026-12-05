@@ -1,5 +1,28 @@
 # Changelog
 
+## [1.0.0](https://github.com/simontjell/CSharPN.public/compare/v0.4.0...v1.0.0) (2026-12-05)
+
+
+### ⚠ BREAKING CHANGES
+
+* **core:** a page whose arcs go against the type of a port is rejected.
+* Input/Output on timed places throw; lambdas passed to Input, TimedOutput and Delay must be expression trees (or use the overloads taking a delegate and a label); StopOnDeadlock is removed; duplicate names and a second Guard throw.
+
+### Features
+
+* **analysis:** state space analysis, xUnit integration, and a state space view in the visualizer ([#25](https://github.com/simontjell/CSharPN.public/issues/25)) ([2b40acb](https://github.com/simontjell/CSharPN.public/commit/2b40acbb2994a39fac90d046071f9eee422ca373))
+* **core:** enforce port types; canonical multiset printing; dead code and docs cleanup ([#39](https://github.com/simontjell/CSharPN.public/issues/39)) ([c7156ee](https://github.com/simontjell/CSharPN.public/commit/c7156eefa2c1cda363e27a16d4895b32ec5fd4b9))
+
+
+### Bug Fixes
+
+* **visualizer:** one model instance per tab; catalog models keep resource identity ([#38](https://github.com/simontjell/CSharPN.public/issues/38)) ([7acf7c3](https://github.com/simontjell/CSharPN.public/commit/7acf7c30cbcc396695e596ab921829f6f853ec43)), closes [#30](https://github.com/simontjell/CSharPN.public/issues/30) [#32](https://github.com/simontjell/CSharPN.public/issues/32)
+
+
+### Code Refactoring
+
+* one enabling and occurrence rule; colours-only arcs on timed places ([#37](https://github.com/simontjell/CSharPN.public/issues/37)) ([c98506f](https://github.com/simontjell/CSharPN.public/commit/c98506f1372008ecb0d49f50694717c116b1748d))
+
 ## [0.4.0](https://github.com/simontjell/CSharPN.public/compare/v0.3.1...v0.4.0) (2026-11-06)
 
 
