@@ -17,6 +17,9 @@ namespace CSharPN.Visualizer.Server.Services;
 /// On startup the model is loaded immediately and pushed to all sessions. On every
 /// subsequent save it is hot-reloaded with marking migration. When no file is specified
 /// the service is a no-op (normal catalog mode).
+///
+/// Every session (browser tab) gets its <b>own instance</b> of the model: a marking and a
+/// clock belong to one simulation, so stepping in one tab must not change another.
 /// </summary>
 public sealed class ModelFileWatcher : BackgroundService
 {
@@ -28,7 +31,8 @@ public sealed class ModelFileWatcher : BackgroundService
     private readonly string? _project;     // nearest .csproj, null → loose-file Roslyn mode
     private string? _layoutPath;
 
-    // Last successfully compiled model — pushed to new sessions on Register.
+    // Last successfully compiled model. It is a prototype only: no session simulates it;
+    // each gets a fresh instance of its class (NewInstance).
     private CpnModel? _lastModel;
     private string?   _lastModelName;
 
@@ -76,7 +80,32 @@ public sealed class ModelFileWatcher : BackgroundService
                 }
                 catch { /* best effort */ }
             }
-            _ = sim.LoadModelAsync(toLoad, name!, preserveMarking: false);
+            try
+            {
+                _ = sim.LoadModelAsync(NewInstance(toLoad), name!, preserveMarking: false);
+            }
+            catch (Exception ex)
+            {
+                _log.LogError(ex, "ModelFileWatcher: could not create {Name} for a new session", name);
+                sim.SetHotError($"Load failed: {ex.Message}");
+            }
+        }
+    }
+
+    /// <summary>
+    /// A new instance of the model class of <paramref name="prototype"/>, in its initial
+    /// state. Both loaders create the model through its parameterless constructor, so the
+    /// same constructor gives every session a model of its own.
+    /// </summary>
+    private static CpnModel NewInstance(CpnModel prototype)
+    {
+        try
+        {
+            return (CpnModel)Activator.CreateInstance(prototype.GetType(), nonPublic: true)!;
+        }
+        catch (System.Reflection.TargetInvocationException ex) when (ex.InnerException != null)
+        {
+            throw ex.InnerException;   // the model's own constructor failed: report that
         }
     }
 
@@ -264,7 +293,7 @@ public sealed class ModelFileWatcher : BackgroundService
             sim.VariableDeclarations = variableDeclarations;
             try
             {
-                await sim.LoadModelAsync(model, name, preserveMarking: true);
+                await sim.LoadModelAsync(NewInstance(model), name, preserveMarking: true);
             }
             catch (Exception ex)
             {

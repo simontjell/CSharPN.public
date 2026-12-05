@@ -77,4 +77,11 @@ public class InscriptionLabelTests
     public void Redundant_parentheses_are_dropped()
         => Label((b, t, p, ok, k) => b.Output(t, () => k.Val + (k.Val * 2)))
             .Should().Be("k + k * 2");
+
+    private static readonly int[] Table = [10, 20, 30];
+
+    [Fact]
+    public void The_length_of_an_array_is_shown_as_a_member()
+        => Label((b, t, p, ok, k) => b.Output(t, () => k.Val % Table.Length))
+            .Should().Be("k % Table.Length");
 }

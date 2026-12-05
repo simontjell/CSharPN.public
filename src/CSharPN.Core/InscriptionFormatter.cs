@@ -59,6 +59,10 @@ internal static class InscriptionFormatter
                $"{Parenthesise(c.IfTrue, Precedence(c.IfTrue) < ConditionalPrecedence)} : " +
                $"{Format(c.IfFalse)}",
 
+        // Length of an array (e.g. Data.Length) — its own node type, not a member access
+        UnaryExpression { NodeType: ExpressionType.ArrayLength } u
+            => $"{Format(u.Operand)}.Length",
+
         // Unary minus / not
         UnaryExpression { NodeType: ExpressionType.Negate } u
             => $"-{Format(u.Operand)}",

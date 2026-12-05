@@ -18,6 +18,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\CSharPN.Core\CSharPN.Core.csproj" />
     <ProjectReference Include="..\..\src\CSharPN.Visualizer\CSharPN.Visualizer.csproj" />
+    <ProjectReference Include="..\..\src\CSharPN.Visualizer.Server\CSharPN.Visualizer.Server.csproj" />
     <ProjectReference Include="..\..\examples\ClassicExamples\ClassicExamples.csproj" />
     <ProjectReference Include="..\..\examples\TimedExamples\TimedExamples.csproj" />
     <ProjectReference Include="..\..\examples\DiningPhilosophers\DiningPhilosophers.csproj" />

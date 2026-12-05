@@ -21,6 +21,9 @@ namespace HierarchicalExamples;
 
 public static class HierarchicalManufacturing
 {
+    /// <summary>A job in process, and the worker processing it.</summary>
+    public sealed record Work(int Job, int Worker);
+
     // ── DepartmentPage ────────────────────────────────────────────────────────
     private sealed class DepartmentPage : CpnPage
     {
@@ -39,24 +42,25 @@ public static class HierarchicalManufacturing
                 Enumerable.Range(1, numWorkers)
                           .Aggregate(Multiset<int>.Empty, (m, i) => m.Add(i, 1)));
 
-            // Local: jobs currently being processed (job-id stored here).
-            var inProcess = AddPlace<int>($"InProcess_{deptName}");
+            // Local: jobs currently being processed, each with the worker processing it.
+            var inProcess = AddPlace<Work>($"InProcess_{deptName}");
 
-            var job = new Var<int>();
-            var w   = new Var<int>();
+            var job  = new Var<int>();
+            var w    = new Var<int>();
+            var work = new Var<Work>();
 
-            // Start: take job from input, consume a worker, put job in InProcess.
+            // Start: take a job from the input and a free worker; the two stay together in InProcess.
             AddTransition($"Start_{deptName}")
                 .Input(inputQueue, job)
                 .Input(workers, w)
-                .Output(inProcess, () => job.Val)
+                .Output(inProcess, () => new Work(job.Val, w.Val))
                 .Build();
 
-            // Finish: job done → release worker, move job to output.
+            // Finish: job done → release that worker, move the job to the output.
             AddTransition($"Finish_{deptName}")
-                .Input(inProcess, job)
-                .Output(workers, () => 1)
-                .Output(outputQueue, () => job.Val)
+                .Input(inProcess, work)
+                .Output(workers, () => work.Val.Worker)
+                .Output(outputQueue, () => work.Val.Job)
                 .Build();
         }
     }

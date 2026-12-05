@@ -25,54 +25,32 @@ public sealed class ModelCatalog
 
     // ── Dining Philosophers (3 philosophers) ──────────────────────────────────
     //
-    // Each philosopher Pi takes forks i and (i%3)+1 simultaneously.
-    // Deadlock (all holding one fork) cannot occur because both forks must be
-    // grabbed atomically.
+    // Philosopher p eats with forks p and p % 3 + 1 and takes both in one step, so the
+    // state where everyone holds one fork cannot arise.
 
-    private static CpnModel DiningPhilosophers()
-    {
-        var m = new DinPhilModel();
-        return m;
-    }
+    private static CpnModel DiningPhilosophers() => new DinPhilModel();
 
     private sealed class DinPhilModel : CpnModel
     {
         public DinPhilModel()
         {
-            var thinking  = AddPlace<int>("Thinking",  Multiset.Of(1, 2, 3));
-            var eating    = AddPlace<int>("Eating");
-            // Split into LeftFork / RightFork so each transition has at most
-            // one input arc from each place (required for unique (FromId,ToId) keys).
-            var leftFork  = AddPlace<int>("LeftFork",  Multiset.Of(1, 2, 3));
-            var rightFork = AddPlace<int>("RightFork", Multiset.Of(1, 2, 3));
+            var thinking = AddPlace<int>("Thinking", Multiset.Of(1, 2, 3));
+            var eating   = AddPlace<int>("Eating");
+            var forks    = AddPlace<int>("Forks",    Multiset.Of(1, 2, 3));
 
-            for (int i = 1; i <= 3; i++)
-            {
-                int ph = i;
-                int lf = i;
-                int rf = i % 3 + 1;
+            var p = new Var<int>();
 
-                var p  = new Var<int>($"p{ph}");
-                var f1 = new Var<int>($"fl{ph}");
-                var f2 = new Var<int>($"fr{ph}");
+            AddTransition("TakeForks")
+                .Input(thinking, p)
+                .Input(forks, () => Multiset.Of(p.Val, p.Val % 3 + 1))
+                .Output(eating, p)
+                .Build();
 
-                AddTransition($"P{ph}_TakeForks")
-                    .Input(thinking,  p)
-                    .Input(leftFork,  f1)
-                    .Input(rightFork, f2)
-                    .Guard(() => p.Val == ph && f1.Val == lf && f2.Val == rf,
-                           $"p{ph}.Val == {ph} && fl{ph}.Val == {lf} && fr{ph}.Val == {rf}")
-                    .Output(eating, () => ph, $"{ph}")
-                    .Build();
-
-                AddTransition($"P{ph}_ReleaseForks")
-                    .Input(eating, p)
-                    .Guard(() => p.Val == ph, $"p{ph}.Val == {ph}")
-                    .Output(thinking,  () => ph, $"{ph}")
-                    .Output(leftFork,  () => lf, $"{lf}")
-                    .Output(rightFork, () => rf, $"{rf}")
-                    .Build();
-            }
+            AddTransition("PutDownForks")
+                .Input(eating, p)
+                .Output(thinking, p)
+                .Output(forks, () => Multiset.Of(p.Val, p.Val % 3 + 1))
+                .Build();
         }
     }
 
@@ -100,6 +78,9 @@ public sealed class ModelCatalog
 
     private sealed class ServiceQueueModel : TimedCpnModel
     {
+        /// <summary>A customer being served, and the server serving them.</summary>
+        public sealed record Service(int Customer, int Server);
+
         public ServiceQueueModel()
         {
             const int serviceTime    = 5;
@@ -113,28 +94,29 @@ public sealed class ModelCatalog
 
             var arrivalPlace = AddTimedPlace<int>("Arrivals", arrivals);
             var queue        = AddPlace<int>("Queue");
-            var busy         = AddTimedPlace<int>("Busy");
+            var busy         = AddTimedPlace<Service>("Busy");
             var idle         = AddPlace<int>("Idle", Multiset.Of(1));   // one server
             var done         = AddPlace<int>("Done");
 
-            var customer    = new Var<int>();
-            var serverToken = new Var<int>();
+            var customer = new Var<int>();
+            var server   = new Var<int>();
+            var service  = new Var<Service>();
 
             AddTransition("Arrive")
                 .TimedInput(arrivalPlace, customer)
-                .Output(queue, () => customer.Val, "cust.Val")
+                .Output(queue, customer)
                 .Build();
 
             AddTransition("StartService")
                 .Input(queue,  customer)
-                .Input(idle,   serverToken)
-                .TimedOutput(busy, () => customer.Val, serviceTime)
+                .Input(idle,   server)
+                .TimedOutput(busy, () => new Service(customer.Val, server.Val), serviceTime)
                 .Build();
 
             AddTransition("Finish")
-                .TimedInput(busy, customer)
-                .Output(idle, () => 1, "1")
-                .Output(done, () => customer.Val, "cust.Val")
+                .TimedInput(busy, service)
+                .Output(idle, () => service.Val.Server)
+                .Output(done, () => service.Val.Customer)
                 .Build();
         }
     }
@@ -170,6 +152,9 @@ public sealed class ModelCatalog
         return model;
     }
 
+    /// <summary>A job in process, and the worker processing it.</summary>
+    public sealed record Work(int Job, int Worker);
+
     private sealed class DeptPage : CpnPage
     {
         public DeptPage(string name, Place<int> input, Place<int> output, int numWorkers)
@@ -181,32 +166,29 @@ public sealed class ModelCatalog
             var workers   = AddPlace<int>($"Workers_{name}",
                 Enumerable.Range(1, numWorkers)
                           .Aggregate(Multiset<int>.Empty, (m, i) => m.Add(i, 1)));
-            var inProcess = AddPlace<int>($"InProcess_{name}");
+            var inProcess = AddPlace<Work>($"InProcess_{name}");
 
-            var job = new Var<int>();
-            var w   = new Var<int>();
+            var job  = new Var<int>();
+            var w    = new Var<int>();
+            var work = new Var<Work>();
 
             AddTransition($"Start_{name}")
                 .Input(input,    job)
                 .Input(workers,  w)
-                .Output(inProcess, () => job.Val, "job.Val")
+                .Output(inProcess, () => new Work(job.Val, w.Val))
                 .Build();
 
             AddTransition($"Finish_{name}")
-                .Input(inProcess, job)
-                .Output(workers,  () => 1,       "1")
-                .Output(output,   () => job.Val, "job.Val")
+                .Input(inProcess, work)
+                .Output(workers,  () => work.Val.Worker)
+                .Output(output,   () => work.Val.Job)
                 .Build();
         }
     }
 
     // ── Simple Protocol (Alternating Bit) ─────────────────────────────────────
 
-    private static CpnModel SimpleProtocol()
-    {
-        var m = new SimpleProtocolModel();
-        return m;
-    }
+    private static CpnModel SimpleProtocol() => new SimpleProtocolModel();
 
     private sealed class SimpleProtocolModel : CpnModel
     {
@@ -228,9 +210,9 @@ public sealed class ModelCatalog
 
             AddTransition("SendPacket")
                 .Input(nextToSend, n)
-                .Guard(() => n.Val < Data.Length, "n.Val < Data.Length")
-                .Output(nextToSend, () => n.Val,                            "n.Val")
-                .Output(a,          () => new Packet(n.Val % 2, Data[n.Val]), "new Packet(n.Val % 2, Data[n.Val])")
+                .Guard(() => n.Val < Data.Length)
+                .Output(nextToSend, () => n.Val)
+                .Output(a,          () => new Packet(n.Val % 2, Data[n.Val]))
                 .Build();
 
             AddTransition("LosePacket")
@@ -240,18 +222,18 @@ public sealed class ModelCatalog
             AddTransition("ReceivePacket_New")
                 .Input(a, p)
                 .Input(nextRec, k)
-                .Guard(() => p.Val.Seq == k.Val % 2, "p.Val.Seq == k.Val % 2")
-                .Output(nextRec,  () => k.Val + 1,   "k.Val + 1")
-                .Output(received, () => p.Val.Data,  "p.Val.Data")
-                .Output(b,        () => k.Val + 1,   "k.Val + 1")
+                .Guard(() => p.Val.Seq == k.Val % 2)
+                .Output(nextRec,  () => k.Val + 1)
+                .Output(received, () => p.Val.Data)
+                .Output(b,        () => k.Val + 1)
                 .Build();
 
             AddTransition("ReceivePacket_Dup")
                 .Input(a, p)
                 .Input(nextRec, k)
-                .Guard(() => p.Val.Seq != k.Val % 2, "p.Val.Seq != k.Val % 2")
-                .Output(nextRec, () => k.Val, "k.Val")
-                .Output(b,       () => k.Val, "k.Val")
+                .Guard(() => p.Val.Seq != k.Val % 2)
+                .Output(nextRec, () => k.Val)
+                .Output(b,       () => k.Val)
                 .Build();
 
             AddTransition("LoseAck")
@@ -261,129 +243,127 @@ public sealed class ModelCatalog
             AddTransition("ReceiveAck_Correct")
                 .Input(nextToSend, n)
                 .Input(b, k)
-                .Guard(() => n.Val < Data.Length && k.Val == n.Val + 1,
-                       "n.Val < Data.Length && k.Val == n.Val + 1")
-                .Output(nextToSend, () => n.Val + 1, "n.Val + 1")
+                .Guard(() => n.Val < Data.Length && k.Val == n.Val + 1)
+                .Output(nextToSend, () => n.Val + 1)
                 .Build();
 
             AddTransition("ReceiveAck_Dup")
                 .Input(nextToSend, n)
                 .Input(b, k)
-                .Guard(() => k.Val != n.Val + 1, "k.Val != n.Val + 1")
-                .Output(nextToSend, () => n.Val, "n.Val")
+                .Guard(() => k.Val != n.Val + 1)
+                .Output(nextToSend, () => n.Val)
                 .Build();
         }
     }
 
     // ── Producer-Consumer (bounded buffer, capacity 3) ────────────────────────
 
-    private static CpnModel ProducerConsumer()
-    {
-        var m = new ProducerConsumerModel();
-        return m;
-    }
+    private static CpnModel ProducerConsumer() => new ProducerConsumerModel();
 
     private sealed class ProducerConsumerModel : CpnModel
     {
+        /// <summary>A buffer slot in use, and the producer or consumer using it.</summary>
+        public sealed record Use(int Who, int Slot);
+
         public ProducerConsumerModel()
         {
             // Buffer slots are represented by int tokens (slot IDs 1..3).
             var freeSlots  = AddPlace<int>("FreeSlots",  Multiset.Of(1, 2, 3));
             var buffer     = AddPlace<int>("Buffer");
             var idle       = AddPlace<int>("Idle",       Multiset.Of(1));
-            var producing  = AddPlace<int>("Producing");  // holds slot being filled
+            var producing  = AddPlace<Use>("Producing");
             var ready      = AddPlace<int>("Ready",      Multiset.Of(1));
-            var consuming  = AddPlace<int>("Consuming");
+            var consuming  = AddPlace<Use>("Consuming");
 
-            var slot  = new Var<int>();
-            var item  = new Var<int>();
-            var cons  = new Var<int>();
+            var producer = new Var<int>();
+            var consumer = new Var<int>();
+            var slot     = new Var<int>();
+            var use      = new Var<Use>();
 
             AddTransition("StartProduce")
-                .Input(idle, new Var<int>("p"))
+                .Input(idle, producer)
                 .Input(freeSlots, slot)
-                .Output(producing, () => slot.Val, "slot.Val")
+                .Output(producing, () => new Use(producer.Val, slot.Val))
                 .Build();
 
             AddTransition("Deposit")
-                .Input(producing, slot)
-                .Output(idle,   () => 1,        "1")
-                .Output(buffer, () => slot.Val, "slot.Val")
+                .Input(producing, use)
+                .Output(idle,   () => use.Val.Who)
+                .Output(buffer, () => use.Val.Slot)
                 .Build();
 
             AddTransition("StartConsume")
-                .Input(ready, cons)
-                .Input(buffer, item)
-                .Output(consuming, () => item.Val, "item.Val")
+                .Input(ready, consumer)
+                .Input(buffer, slot)
+                .Output(consuming, () => new Use(consumer.Val, slot.Val))
                 .Build();
 
             AddTransition("Finish")
-                .Input(consuming, item)
-                .Output(ready,     () => 1,        "1")
-                .Output(freeSlots, () => item.Val, "item.Val")
+                .Input(consuming, use)
+                .Output(ready,     () => use.Val.Who)
+                .Output(freeSlots, () => use.Val.Slot)
                 .Build();
         }
     }
 
     // ── Resource Allocation (Jensen Vol. 1 Ch. 1, simplified) ─────────────────
 
-    private static CpnModel ResourceAllocation()
-    {
-        var m = new ResourceAllocationModel();
-        return m;
-    }
+    private static CpnModel ResourceAllocation() => new ResourceAllocationModel();
 
     private sealed class ResourceAllocationModel : CpnModel
     {
+        /// <summary>A running process and the units it holds (0 = none of that type).</summary>
+        public sealed record Allocation(int Process, int R1, int R2);
+
         public ResourceAllocationModel()
         {
             // 3 processes, 2 resource types R1 (1 unit) and R2 (2 units).
             var idle    = AddPlace<int>("Idle",    Multiset.Of(1, 2, 3));
-            var running = AddPlace<int>("Running");
+            var running = AddPlace<Allocation>("Running");
             var r1      = AddPlace<int>("R1",      Multiset.Of(1));
             var r2      = AddPlace<int>("R2",      Multiset.Of(1, 2));
 
-            var p   = new Var<int>();
-            var r   = new Var<int>();
-            var r2a = new Var<int>();
-            var r2b = new Var<int>();
+            var p = new Var<int>();
+            var a = new Var<int>();          // a unit of R1
+            var b = new Var<int>();          // a unit of R2
+            var run = new Var<Allocation>();
 
             // P1 needs R1 only
             AddTransition("Start_P1")
-                .Input(idle, p).Guard(() => p.Val == 1, "p.Val == 1")
-                .Input(r1, r)
-                .Output(running, () => 1, "1")
+                .Input(idle, p).Guard(() => p.Val == 1)
+                .Input(r1, a)
+                .Output(running, () => new Allocation(p.Val, a.Val, 0))
                 .Build();
             AddTransition("Stop_P1")
-                .Input(running, p).Guard(() => p.Val == 1, "p.Val == 1")
-                .Output(idle, () => 1, "1")
-                .Output(r1,   () => 1, "1")
+                .Input(running, run).Guard(() => run.Val.Process == 1)
+                .Output(idle, () => run.Val.Process)
+                .Output(r1,   () => run.Val.R1)
                 .Build();
 
             // P2 needs R2 only (one unit)
             AddTransition("Start_P2")
-                .Input(idle, p).Guard(() => p.Val == 2, "p.Val == 2")
-                .Input(r2, r)
-                .Output(running, () => 2, "2")
+                .Input(idle, p).Guard(() => p.Val == 2)
+                .Input(r2, b)
+                .Output(running, () => new Allocation(p.Val, 0, b.Val))
                 .Build();
             AddTransition("Stop_P2")
-                .Input(running, p).Guard(() => p.Val == 2, "p.Val == 2")
-                .Output(idle, () => 2, "2")
-                .Output(r2,   () => 1, "1")
+                .Input(running, run).Guard(() => run.Val.Process == 2)
+                .Output(idle, () => run.Val.Process)
+                .Output(r2,   () => run.Val.R2)
                 .Build();
 
             // P3 needs both R1 and one unit of R2
             AddTransition("Start_P3")
-                .Input(idle, p).Guard(() => p.Val == 3, "p.Val == 3")
-                .Input(r1, r)
-                .Input(r2, r2a)
-                .Output(running, () => 3, "3")
+                .Input(idle, p).Guard(() => p.Val == 3)
+                .Input(r1, a)
+                .Input(r2, b)
+                .Output(running, () => new Allocation(p.Val, a.Val, b.Val))
                 .Build();
             AddTransition("Stop_P3")
-                .Input(running, p).Guard(() => p.Val == 3, "p.Val == 3")
-                .Output(idle, () => 3, "3")
-                .Output(r1,   () => 1, "1")
-                .Output(r2,   () => 1, "1")
+                .Input(running, run).Guard(() => run.Val.Process == 3)
+                .Output(idle, () => run.Val.Process)
+                .Output(r1,   () => run.Val.R1)
+                .Output(r2,   () => run.Val.R2)
                 .Build();
         }
     }
