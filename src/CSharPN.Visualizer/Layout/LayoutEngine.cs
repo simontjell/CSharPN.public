@@ -67,6 +67,12 @@ public sealed record LayoutOptions
     /// </summary>
     public double DoubleArcOffset { get; init; } = 12;
 
+    /// <summary>
+    /// True for a net: places go in even columns and transitions in odd ones. False for a
+    /// graph with one kind of node (the state graph), where the columns are simply the layers.
+    /// </summary>
+    public bool Bipartite { get; init; } = true;
+
     public static LayoutOptions Default { get; } = new();
 }
 
@@ -319,7 +325,7 @@ public static class LayoutEngine
         // Places in even columns, transitions in odd columns (parity is uniform within a
         // component, so it suffices to look at one node).
         var probe = nodes[0];
-        if ((probe.Layer % 2 == 1) == probe.IsPlace)
+        if (options.Bipartite && (probe.Layer % 2 == 1) == probe.IsPlace)
             foreach (var n in nodes) n.Layer++;
 
         // 3. Proper layering: subdivide long edges with dummy nodes

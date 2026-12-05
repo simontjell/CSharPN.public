@@ -8,7 +8,7 @@ namespace CSharPN.Visualizer.Services;
 /// Scoped service that owns one CPN simulation session per browser tab.
 /// Supports step, run (async loop) and reset.  Thread-safe via a semaphore.
 /// </summary>
-public sealed class SimulationService : IAsyncDisposable
+public sealed partial class SimulationService : IAsyncDisposable
 {
     private CpnModel?            _model;
     private CpnSimulator?        _sim;
@@ -119,6 +119,9 @@ public sealed class SimulationService : IAsyncDisposable
             else LastMigration = null;
 
             RefreshEnabled();
+
+            // The state graph belongs to the model that was replaced: start it afresh.
+            if (Mode == ViewMode.StateSpace) StartStateSpaceLocked();
         }
         finally { _lock.Release(); }
 

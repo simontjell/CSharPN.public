@@ -42,6 +42,23 @@ public sealed class CpnState : IEquatable<CpnState>
 
     public override bool Equals(object? obj) => Equals(obj as CpnState);
 
+    /// <summary>
+    /// The marking of <paramref name="place"/> in this state, typed by the place's colour set.
+    /// </summary>
+    /// <exception cref="KeyNotFoundException">The place does not belong to the model the state was taken from.</exception>
+    public Multiset<T> Marking<T>(Place<T> place) where T : notnull
+        => (Multiset<T>)MarkingOf(place);
+
+    /// <summary>The marking of <paramref name="place"/> as a boxed <see cref="Multiset{T}"/>.</summary>
+    internal object MarkingOf(IPlace place)
+    {
+        if (Markings.TryGetValue(place, out var m)) return m;
+        // A place of another instance of the same model: fall back to the name.
+        foreach (var kvp in Markings)
+            if (kvp.Key.Name == place.Name) return kvp.Value;
+        throw new KeyNotFoundException($"The state has no place named '{place.Name}'.");
+    }
+
     public override int GetHashCode()
     {
         int hash = Clock.GetHashCode();

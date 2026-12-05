@@ -9,7 +9,7 @@ name: Release Please
 #    .release-please-manifest.json) og opdaterer CHANGELOG.md.
 # 2. Når release-PR'en merges, opretter release-please et GitHub-release
 #    og et tag (vX.Y.Z). Det udløser publish-jobbet, som pakker
-#    CSharPN.Core og pusher .nupkg til nuget.org, og vsix-jobbet, som
+#    CSharPN.Core og CSharPN.Xunit og pusher .nupkg til nuget.org, og vsix-jobbet, som
 #    bygger VS Code-udvidelsen (cpn-preview-X.Y.Z.vsix) med samme
 #    versionsnummer og vedhæfter den som asset på releaset.
 #
@@ -69,15 +69,21 @@ jobs:
           dotnet-version: "10.0.x"
 
       - name: Restore
-        run: dotnet restore src/CSharPN.Core/CSharPN.Core.csproj
+        run: |
+          dotnet restore src/CSharPN.Core/CSharPN.Core.csproj
+          dotnet restore src/CSharPN.Xunit/CSharPN.Xunit.csproj
 
+      # CSharPN.Xunit refererer CSharPN.Core som projekt; ved pack bliver det til en
+      # pakkeafhængighed af samme version, så de to pakker altid udgives sammen.
       - name: Pack (Release ${{ needs.release-please.outputs.version }})
         run: |
-          dotnet pack src/CSharPN.Core/CSharPN.Core.csproj \
-            --configuration Release \
-            --no-restore \
-            -p:Version=${{ needs.release-please.outputs.version }} \
-            --output nupkgs
+          for proj in src/CSharPN.Core/CSharPN.Core.csproj src/CSharPN.Xunit/CSharPN.Xunit.csproj; do
+            dotnet pack "$proj" \
+              --configuration Release \
+              --no-restore \
+              -p:Version=${{ needs.release-please.outputs.version }} \
+              --output nupkgs
+          done
 
       # Veksler GitHub OIDC-token til en midlertidig nuget.org API-nøgle ud fra
       # den Trusted Publishing-politik der er oprettet på nuget.org. "user" er

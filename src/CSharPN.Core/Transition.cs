@@ -30,6 +30,20 @@ public sealed class BindingSnapshot : IEquatable<BindingSnapshot>
         Values = bindings.ToDictionary(b => b.var.Name, b => b.value);
     }
 
+    /// <summary>The value this binding assigns to <paramref name="variable"/>.</summary>
+    /// <exception cref="KeyNotFoundException">The variable is not in <c>Var(t)</c>.</exception>
+    public T Get<T>(Var<T> variable) where T : notnull
+    {
+        foreach (var (v, val) in _bindings)
+            if (ReferenceEquals(v, variable)) return (T)val;
+        throw new KeyNotFoundException(
+            $"Variable '{variable.Name}' is not a variable of transition '{Transition.Name}'.");
+    }
+
+    /// <summary>The value this binding assigns to the variable named <paramref name="name"/>.</summary>
+    /// <exception cref="KeyNotFoundException">No variable of that name is in <c>Var(t)</c>.</exception>
+    public T Get<T>(string name) => (T)Values[name];
+
     /// <summary>Re-applies all variable bindings (makes <c>b</c> the current binding).</summary>
     internal void ApplyBindings()
     {

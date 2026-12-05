@@ -63,7 +63,7 @@ public sealed class PhoneSystem : TimedCpnModel
                 (m, i) => m.Add(Timed<int>.At(i + 1, i * RequestInterval), 1));
         Requests    = AddTimedPlace<int>("Requests", reqs);
         ActiveCalls = AddTimedPlace<Call>("ActiveCalls");
-        Completed   = AddPlace<int>("Completed");
+        Completed   = AddPlace<int>("CompletedCalls");
 
         // ── Variables ─────────────────────────────────────────────────────────
         var caller = new Var<int>();

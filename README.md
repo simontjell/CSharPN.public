@@ -39,16 +39,53 @@ public class Simple : CpnModel
 
 CSharPN supports **untimed**, **timed**, and **hierarchical** CPNs within a single framework.
 
+## State space analysis as unit tests
+
+`CSharPN.Core` generates the full state space of a model — including timed models, with the
+time equivalence method — and checks behavioural properties on it: invariants, deadlocks,
+bounds, home and liveness properties, and CTL formulas. `CSharPN.Xunit` turns the checks into
+xUnit tests that fail with a shortest counterexample:
+
+```csharp
+public sealed class LockSpace : StateSpaceFixture<NaiveLeaseLock>;   // generated once, shared
+
+public class LockTests(LockSpace fx) : IClassFixture<LockSpace>
+{
+    [Fact]
+    public void Storage_never_accepts_a_stale_write() =>
+        CpnAssert.AlwaysOnArcs(fx.Space,
+            a => a.Target.Marking(fx.Model.Storage).Single().Fence
+              >= a.Source.Marking(fx.Model.Storage).Single().Fence,
+            "stored data never goes back to an older lease");
+}
+```
+
+```
+Violated: stored data never goes back to an older lease
+The binding element Write <w=write(A#1), s=data(B#2)> can occur in #62 and violates the property.
+Counterexample (10 steps):
+  #1 (initial marking)
+     1. Acquire    <c=A, l=free(#0), n=3>  @0  → #2
+     2. StartWrite <h=A#1, slow=True>  @0  → #5
+     3. Expire     <t=A#1, l=held(A#1)>  @3  → #9
+     4. Acquire    <c=B, l=free(#1), n=2>  @3  → #13
+     ...
+```
+
+See `examples/StateSpaceExamples.Tests` for complete suites (a lease-based lock with fencing
+tokens, and the OAuth2 model of the PNSE'26 paper).
+
 ## Repository layout
 
 | Path | Description |
 |------|-------------|
-| `src/CSharPN.Core` | The core framework: places, transitions, arcs, multisets, simulator (untimed, timed, hierarchical). |
+| `src/CSharPN.Core` | The core framework: places, transitions, arcs, multisets, simulator (untimed, timed, hierarchical), and state space analysis (`CSharPN.Analysis`). |
+| `src/CSharPN.Xunit` | State space properties as xUnit tests: fixture, `CpnAssert`, theory data over transitions and places. |
 | `src/CSharPN.Visualizer` | Blazor visualiser components and layout engine. |
 | `src/CSharPN.Visualizer.Server` | Blazor Server host; compiles a model file with Roslyn and hot-reloads it on save. |
 | `src/CSharPN.Wasm` | Blazor WebAssembly build of the visualiser. |
-| `examples/` | Classic, timed, hierarchical, and user-API example models. |
-| `tests/` | xUnit test suites for the core framework and the visualiser. |
+| `examples/` | Classic, timed, hierarchical, and user-API example models; `StateSpaceExamples(.Tests)` for state space analysis. |
+| `tests/` | xUnit test suites for the core framework, the visualiser and `CSharPN.Xunit`. |
 | `tools/` | Standalone packing/test tooling. |
 | `scripts/` | Build and serve scripts. |
 | `vscode-extension/` | VS Code extension for live in-editor CPN preview. |
@@ -63,6 +100,7 @@ The core framework is published to [NuGet](https://www.nuget.org/packages/CSharP
 
 ```bash
 dotnet add package CSharPN.Core
+dotnet add package CSharPN.Xunit   # state space analysis as xUnit tests
 ```
 
 Packages are versioned with [Semantic Versioning](https://semver.org/) and released

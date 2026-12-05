@@ -1,0 +1,207 @@
+@using CSharPN.Analysis
+@inject SimulationService Sim
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+@* The state graph of the model, explored on demand. A faded node is a marking that has been
+   found but not expanded; a click expands it. *@
+
+@if (Sim.StateGraph is not { } graph || Sim.StateSpace is not { } space)
+{
+    <div class="empty-state">No model loaded.</div>
+}
+else
+{
+    <div class="sg-layout">
+    <div class="sg-scroll">
+        @* The viewBox is owned by state-graph.js (pan and zoom), so it is not rendered here. *@
+        <svg id="@CanvasId" class="sg-canvas" xmlns="http://www.w3.org/2000/svg"
+             preserveAspectRatio="xMinYMin meet">
+            <defs>
+                <marker id="sg-ah" markerWidth="10" markerHeight="7" refX="9.5" refY="3.5" orient="auto">
+                    <polygon points="0 0,10 3.5,0 7" class="sg-arrowhead" />
+                </marker>
+            </defs>
+
+            @foreach (var arc in graph.Arcs)
+            {
+                var pending  = !_expanded.Contains(arc.To);
+                var selected = Sim.SelectedState?.Id == arc.From;
+                <g class="sg-arc @(pending ? "sg-pending" : "") @(selected ? "sg-arc-selected" : "")">
+                    <path d="@arc.Path" marker-end="url(#sg-ah)" />
+                    <text x="@F(arc.LabelX)" y="@F(arc.LabelY)" text-anchor="middle">@arc.Label<title>@arc.Title</title></text>
+                </g>
+            }
+
+            @foreach (var node in graph.Nodes)
+            {
+                var id = node.Id;
+                var cls = "sg-node"
+                    + (node.Expanded ? "" : " sg-pending")
+                    + (node.Dead ? " sg-dead" : "")
+                    + (node.Initial ? " sg-initial" : "")
+                    + (Sim.SelectedState?.Id == id ? " sg-selected" : "");
+                <g class="@cls" transform="translate(@F(node.X),@F(node.Y))" @onclick="() => Sim.OpenStateAsync(id)">
+                    <rect x="@F(-StateGraphLayout.NodeW / 2)" y="@F(-StateGraphLayout.NodeH / 2)"
+                          width="@F(StateGraphLayout.NodeW)" height="@F(StateGraphLayout.NodeH)" rx="8" />
+                    <text text-anchor="middle" dy="0.35em">@id</text>
+                    <title>@(node.Expanded ? (node.Dead ? "Dead marking" : "Click to show the marking") : "Click to expand: show what can happen from this marking")</title>
+                </g>
+            }
+        </svg>
+    </div>
+
+    @if (Sim.SelectedState is { } sel)
+    {
+        <aside class="sg-panel">
+            <div class="sg-panel-head">
+                <strong>Marking @sel.Id</strong>
+                <span class="sg-dim">depth @sel.Depth</span>
+                @if (sel.IsDead) { <span class="badge badge-deadlock">DEAD</span> }
+                @if (ReferenceEquals(sel, space.Initial)) { <span class="sg-dim">start</span> }
+            </div>
+
+            <table class="sg-marking">
+                @foreach (var place in space.Places)
+                {
+                    var terms = Terms(sel, place);
+                    if (terms.Count == 0) continue;
+                    <tr>
+                        <th>@place.Name</th>
+                        <td>@foreach (var t in terms) { <div>@t</div> }</td>
+                    </tr>
+                }
+            </table>
+            @if (space.Places.All(p => Terms(sel, p).Count == 0))
+            {
+                <div class="sg-dim">The empty marking.</div>
+            }
+            @if (space.TimeEquivalence)
+            {
+                <div class="sg-note">Time stamps are relative to the time of the marking: @@0 is ready now.</div>
+            }
+
+            @if (sel.IsExpanded && sel.Outgoing.Count > 0)
+            {
+                <div class="sg-panel-sub">Can occur</div>
+                <ul class="sg-out">
+                    @foreach (var arc in sel.Outgoing)
+                    {
+                        var target = arc.Target.Id;
+                        <li>
+                            <button class="sg-link" @onclick="() => Sim.OpenStateAsync(target)"
+                                    title="@(arc.Target.IsExpanded ? "Show that marking" : "Expand that marking")">
+                                @StateGraphLayout.Label(arc) → @target
+                            </button>
+                        </li>
+                    }
+                </ul>
+            }
+
+            <button class="btn btn-secondary sg-simulate" @onclick="() => Sim.SimulateFromStateAsync(sel.Id)"
+                    title="Put the net in this marking and return to the simulator">
+                ▶ Simulate from here
+            </button>
+        </aside>
+    }
+    </div>
+
+    @if (Sim.StateSpaceError is { } error)
+    {
+        <div class="hot-error" role="alert">
+            <span class="hot-error-title">⚠ The marking could not be expanded</span>
+            <pre class="hot-error-body">@error</pre>
+        </div>
+    }
+}
+
+@code {
+    private const string CanvasId = "cpn-state-graph";
+
+    /// <summary>Raised with the new scale (1 = natural size) when the zoom changes.</summary>
+    [Parameter] public EventCallback<double> ScaleChanged { get; set; }
+
+    private IJSObjectReference? _js;
+    private DotNetObjectReference<StateGraphPanel>? _self;
+    private HashSet<int> _expanded = [];
+
+    // Where the nodes were drawn last time: when an expansion moves the selected node, the
+    // view is panned along so that the node stays where the user clicked it.
+    private CSharPN.Analysis.StateSpace? _drawnSpace;
+    private Dictionary<int, (double X, double Y)> _drawnAt = [];
+    private (double Dx, double Dy)? _pendingPan;
+
+    protected override void OnInitialized()
+    {
+        Sim.StateChanged += OnChanged;
+        Refresh();
+    }
+
+    private void OnChanged() => InvokeAsync(() => { Refresh(); StateHasChanged(); });
+
+    private void Refresh()
+    {
+        var graph = Sim.StateGraph;
+        _expanded = graph?.Nodes.Where(n => n.Expanded).Select(n => n.Id).ToHashSet() ?? [];
+
+        var selected = graph?.Nodes.FirstOrDefault(n => n.Id == Sim.SelectedState?.Id);
+        if (selected is not null && ReferenceEquals(_drawnSpace, Sim.StateSpace)
+            && _drawnAt.TryGetValue(selected.Id, out var was)
+            && (was.X != selected.X || was.Y != selected.Y))
+            _pendingPan = (selected.X - was.X, selected.Y - was.Y);
+
+        _drawnSpace = Sim.StateSpace;
+        _drawnAt = graph?.Nodes.ToDictionary(n => n.Id, n => (n.X, n.Y)) ?? [];
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        try
+        {
+            _js ??= await JS.InvokeAsync<IJSObjectReference>("import", ScriptModules.Url("state-graph.js"));
+            _self ??= DotNetObjectReference.Create(this);
+            await _js.InvokeAsync<double>("init", CanvasId, _self);   // no-op when already attached to this canvas
+            if (_pendingPan is { } pan)
+            {
+                _pendingPan = null;
+                await _js.InvokeVoidAsync("panBy", CanvasId, pan.Dx, pan.Dy);
+            }
+        }
+        catch (JSDisconnectedException) { }
+    }
+
+    /// <summary>The scroll wheel changed the zoom (state-graph.js).</summary>
+    [JSInvokable]
+    public Task OnScaleChanged(double scale) => InvokeAsync(() => ScaleChanged.InvokeAsync(scale));
+
+    /// <summary>Zooms about the centre of the canvas by <paramref name="factor"/>.</summary>
+    public async Task ZoomAsync(double factor)
+    {
+        if (_js is null) return;
+        await ScaleChanged.InvokeAsync(await _js.InvokeAsync<double>("zoom", CanvasId, factor));
+    }
+
+    /// <summary>Natural size, with the start of the graph in view.</summary>
+    public async Task ResetViewAsync()
+    {
+        if (_js is null) return;
+        await ScaleChanged.InvokeAsync(await _js.InvokeAsync<double>("reset", CanvasId));
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        Sim.StateChanged -= OnChanged;
+        _self?.Dispose();
+        if (_js is null) return;
+        try
+        {
+            await _js.InvokeVoidAsync("dispose", CanvasId);
+            await _js.DisposeAsync();
+        }
+        catch (JSDisconnectedException) { }
+    }
+
+    private static IReadOnlyList<string> Terms(StateNode node, IPlace place) => node.MarkingTerms(place);
+
+    private static string F(double v) => v.ToString("F1", System.Globalization.CultureInfo.InvariantCulture);
+}

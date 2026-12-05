@@ -1,0 +1,47 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>CSharPN.Xunit</RootNamespace>
+    <AssemblyName>CSharPN.Xunit</AssemblyName>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <NoWarn>CS1591</NoWarn>
+  </PropertyGroup>
+
+  <!-- NuGet-pakkemetadata; versionen sættes ved pack-tid af release-please-workflowet. -->
+  <PropertyGroup>
+    <IsPackable>true</IsPackable>
+    <PackageId>CSharPN.Xunit</PackageId>
+    <Version>0.0.0</Version>
+    <Authors>Simon Tjell</Authors>
+    <Company>Simon Tjell</Company>
+    <Product>CSharPN</Product>
+    <Title>CSharPN.Xunit</Title>
+    <Description>State space analysis of CSharPN Coloured Petri Net models as xUnit tests: a shared state-space fixture, assertions that fail with counterexample traces, and theory data over a model's transitions and places.</Description>
+    <PackageTags>petri-net;coloured-petri-net;cpn;state-space;model-checking;xunit;testing</PackageTags>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/simontjell/CSharPN.public</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/simontjell/CSharPN.public</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <DebugType>embedded</DebugType>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Laveste understøttede xUnit v2; nyere 2.x-versioner hos forbrugeren er fine. -->
+    <PackageReference Include="xunit.extensibility.core" Version="2.6.3" />
+    <PackageReference Include="xunit.assert" Version="2.6.3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\CSharPN.Core\CSharPN.Core.csproj" />
+  </ItemGroup>
+</Project>

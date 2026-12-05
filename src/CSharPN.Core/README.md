@@ -4,7 +4,7 @@
 
 CSharPN lets you model, simulate, and visualise [Coloured Petri Nets](https://en.wikipedia.org/wiki/Coloured_Petri_net) (CPNs) without a dedicated graphical editor or a separate inscription language. A model is an ordinary C# class: colour sets are C# types, arc expressions and guards are lambda expressions, and the whole model enjoys IntelliSense, compile-time type checking, and the full .NET ecosystem.
 
-`CSharPN.Core` is the core library: places, transitions, arcs, multisets, and the untimed, timed, and hierarchical simulators.
+`CSharPN.Core` is the core library: places, transitions, arcs, multisets, the untimed, timed, and hierarchical simulators, and state space analysis (`CSharPN.Analysis`: state space generation, SCC graph, the standard report, invariant/liveness queries with counterexamples, and CTL). The companion package `CSharPN.Xunit` turns the analysis into xUnit tests.
 
 ## Install
 

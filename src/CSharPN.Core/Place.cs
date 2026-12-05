@@ -31,6 +31,20 @@ internal interface IPlaceInternal : IPlace
     /// <see langword="null"/> when there is none (always, on an untimed place).
     /// </summary>
     CpnTime? NextTimeStampAfter(CpnTime clock);
+
+    /// <summary>True when the colour set is timed (<c>Timed&lt;U&gt;</c>).</summary>
+    bool IsTimed { get; }
+
+    /// <summary>The terms of a boxed marking of this place (<see cref="Multiset{T}.Terms"/>).</summary>
+    IReadOnlyList<string> TermsOf(object marking);
+
+    /// <summary>
+    /// Time-equivalence normal form of a boxed marking (Jensen &amp; Kristensen 2009,
+    /// Section 10.3): every time stamp is made relative to <paramref name="clock"/>, and time
+    /// stamps in the past become 0, since a token that is already ready stays ready. Untimed
+    /// markings are returned unchanged.
+    /// </summary>
+    object NormaliseTime(object marking, CpnTime clock);
 }
 
 /// <summary>
@@ -101,6 +115,25 @@ public sealed class Place<T> : IPlaceInternal
             if (stamp > clock && (min is null || stamp < min.Value)) min = stamp;
         }
         return min;
+    }
+
+    bool IPlaceInternal.IsTimed => IsTimed;
+
+    IReadOnlyList<string> IPlaceInternal.TermsOf(object marking) => ((Multiset<T>)marking).Terms();
+
+    object IPlaceInternal.NormaliseTime(object marking, CpnTime clock)
+    {
+        var m = (Multiset<T>)marking;
+        if (!IsTimed || m.IsEmpty) return m;
+
+        var result = Multiset<T>.Empty;
+        foreach (var token in m.DistinctItems())
+        {
+            var timed = (ITimedToken)token;
+            var rel   = Math.Max(timed.ReadyAt - clock, 0);
+            result = result.Add((T)timed.WithReadyAt(new CpnTime(rel)), m.Count(token));
+        }
+        return result;
     }
 
     /// <summary>

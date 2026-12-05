@@ -199,6 +199,18 @@ internal static class ColourOrder
         return string.CompareOrdinal(Multiset.FormatValue(x), Multiset.FormatValue(y));
     }
 
+    /// <summary>The same order for colours that are only known as objects.</summary>
+    public static int CompareBoxed(object x, object y)
+    {
+        if (x is string sx && y is string sy) return string.CompareOrdinal(sx, sy);
+        if (x is IComparable cx && x.GetType() == y.GetType())
+        {
+            try { return cx.CompareTo(y); }
+            catch (ArgumentException) { }
+        }
+        return string.CompareOrdinal(Multiset.FormatValue(x), Multiset.FormatValue(y));
+    }
+
     private static class Natural<T>
     {
         public static readonly bool Exists =

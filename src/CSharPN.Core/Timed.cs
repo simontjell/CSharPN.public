@@ -41,6 +41,12 @@ public readonly struct CpnTime : IComparable<CpnTime>, IEquatable<CpnTime>
 internal interface ITimedToken
 {
     CpnTime ReadyAt { get; }
+
+    /// <summary>The colour of the token, without its time stamp (boxed).</summary>
+    object Colour { get; }
+
+    /// <summary>The same token with time stamp <paramref name="readyAt"/> (boxed).</summary>
+    object WithReadyAt(CpnTime readyAt);
 }
 
 // ── Timed<T> ──────────────────────────────────────────────────────────────────
@@ -73,9 +79,23 @@ public readonly record struct Timed<T>(T Value, CpnTime ReadyAt) : ITimedToken, 
     public static Timed<T> After(T value, CpnTime clock, int delay) => new(value, clock + delay);
 
     public override string ToString() => $"{Value}{ReadyAt}";
+
+    object ITimedToken.Colour => Value;
+    object ITimedToken.WithReadyAt(CpnTime readyAt) => this with { ReadyAt = readyAt };
 }
 
 // ── Timed token access ────────────────────────────────────────────────────────
+
+/// <summary>Public helpers for markings of timed places.</summary>
+public static class TimedMultisetExtensions
+{
+    /// <summary>
+    /// The untimed projection of a timed marking: every token <c>c@t</c> contributes one
+    /// <c>c</c>. Handy in state-space predicates, which rarely care about time stamps.
+    /// </summary>
+    public static Multiset<T> Colours<T>(this Multiset<Timed<T>> marking) where T : notnull
+        => Multiset.Of(marking.Select(t => t.Value));
+}
 
 /// <summary>
 /// Token access for a timed place (Jensen &amp; Kristensen 2009, Chapter 10). The marking is a

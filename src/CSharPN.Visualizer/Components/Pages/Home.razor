@@ -26,6 +26,31 @@
             </select>
         }
 
+        <select class="mode-select" value="@Sim.Mode" @onchange="OnModeChange"
+                title="Simulate the net, or explore its state space from the current marking">
+            <option value="@ViewMode.Simulator">Simulator</option>
+            <option value="@ViewMode.StateSpace">State space analysis</option>
+        </select>
+
+        @if (Analysing)
+        {
+            <div class="ctrl-group">
+                <button class="btn btn-secondary" @onclick="() => Sim.RestartStateSpaceAsync()"
+                        title="Start the state graph afresh from the current marking">
+                    ↺ Restart
+                </button>
+            </div>
+            <div class="zoom-ctrl">
+                <button class="btn-icon" @onclick="() => _stateGraph?.ZoomAsync(1 / 1.25) ?? Task.CompletedTask" title="Zoom ud">−</button>
+                <button class="btn-icon" @onclick="() => _stateGraph?.ResetViewAsync() ?? Task.CompletedTask" title="Tilpas">@((int)Math.Round(_graphZoom * 100))%</button>
+                <button class="btn-icon" @onclick="() => _stateGraph?.ZoomAsync(1.25) ?? Task.CompletedTask" title="Zoom ind">+</button>
+            </div>
+            <div class="status-pill @(Sim.StateSpace?.IsComplete == true ? "status-ready" : "status-running-still")">
+                @(Sim.StateSpace?.IsComplete == true ? "Complete" : "Partial")
+            </div>
+        }
+        else
+        {
         <div class="ctrl-group">
             <button class="btn btn-secondary" @onclick="OnReset" title="Reset to initial marking">
                 ↺ Reset
@@ -65,8 +90,9 @@
         </div>
 
         <div class="status-pill @StatusClass">@StatusText</div>
+        }
 
-        @if (Sim.PageNames is { Count: > 1 })
+        @if (!Analysing && Sim.PageNames is { Count: > 1 })
         {
             <div class="page-nav">
                 @foreach (var name in Sim.PageNames)
@@ -92,7 +118,11 @@
                 <pre class="hot-error-body">@Sim.LastHotError</pre>
             </div>
         }
-        @if (_nodeById.Count == 0)
+        @if (Analysing)
+        {
+            <StateGraphPanel @ref="_stateGraph" ScaleChanged="s => _graphZoom = s" />
+        }
+        else if (_nodeById.Count == 0)
         {
             <div class="empty-state">
                 @(string.IsNullOrEmpty(Sim.LastHotError) ? "Loading model…" : "No model loaded — fix the error above.")
@@ -103,8 +133,8 @@
             <svg id="cpn-net-canvas"
                  viewBox="@Fmt(_panX) @Fmt(_panY) @Fmt(Sim.Layout.Width / _zoom) @Fmt(Sim.Layout.Height / _zoom)"
                  xmlns="http://www.w3.org/2000/svg"
-                 style="width:100%;height:100%;display:block"
-                 @onwheel="OnWheel" @onwheel:preventDefault>
+                 data-layout-w="@Fmt(Sim.Layout.Width)"
+                 style="width:100%;height:100%;display:block">
 
                 <defs>
                     <marker id="ah" markerWidth="10" markerHeight="7"
@@ -344,6 +374,18 @@
 
     @* ── Info panel ───────────────────────────────────────────────────────── *@
     <footer class="info-panel">
+        @if (Analysing && Sim.StateSpace is { } space)
+        {
+            <div class="info-left">
+                <span class="info-item">Markings <strong>@space.Nodes.Count</strong></span>
+                <span class="info-item">Expanded <strong>@space.Nodes.Count(n => n.IsExpanded)</strong></span>
+                <span class="info-item">Arcs <strong>@space.Arcs.Count</strong></span>
+                <span class="info-item">Dead <strong>@space.DeadMarkings.Count()</strong></span>
+                <span class="info-item sg-hint">Click a faded marking to see what can happen from it.</span>
+            </div>
+        }
+        else
+        {
         <div class="info-left">
             <span class="info-item">Step <strong>@Sim.StepCount</strong></span>
             <span class="info-item">Enabled <strong>@Sim.EnabledBindings.Count</strong></span>
@@ -378,6 +420,7 @@
                 }
             }
         </div>
+        }
     </footer>
 
 </div>
@@ -399,6 +442,18 @@
     private string _lastFiredId   = "";
     private string _lastFiredName = "";
     private double _zoom = 1.0;
+    private double _graphZoom = 1.0;   // zoom of the state graph, as reported by the panel
+    private StateGraphPanel? _stateGraph;
+
+    private bool Analysing => Sim.Mode == ViewMode.StateSpace;
+
+    private async Task OnModeChange(ChangeEventArgs e)
+    {
+        var mode = Enum.TryParse<ViewMode>(e.Value?.ToString(), out var m) ? m : ViewMode.Simulator;
+        await Sim.SetModeAsync(mode);
+        // The net canvas is rendered anew when the simulator view returns.
+        if (mode == ViewMode.Simulator) _needReinitDrag = true;
+    }
     private double _panX = 0, _panY = 0;
 
     private Dictionary<string, (double X, double Y)>             _dragOverrides = [];
@@ -449,7 +504,7 @@
         if (firstRender)
         {
             // RCL static files are served under /_content/CSharPN.Visualizer/
-            _jsModule = await JS.InvokeAsync<IJSObjectReference>("import", "./_content/CSharPN.Visualizer/cpn-drag.js");
+            _jsModule = await JS.InvokeAsync<IJSObjectReference>("import", ScriptModules.Url("cpn-drag.js"));
             _selfRef  = DotNetObjectReference.Create(this);
             await _jsModule.InvokeVoidAsync("initDrag", _selfRef, "cpn-net-canvas");
             _needReinitDrag = false;
@@ -663,11 +718,14 @@
         await _jsModule.InvokeVoidAsync("exportSvg", "cpn-net-canvas", filename);
     }
 
-    private void OnWheel(WheelEventArgs e)
+    /// <summary>The scroll wheel zoomed about the pointer (cpn-drag.js): take over the resulting view.</summary>
+    [JSInvokable]
+    public void UpdateView(double zoom, double panX, double panY)
     {
-        if (!e.CtrlKey) return;   // trackpad scroll → handled by JS pan
-        _zoom *= e.DeltaY < 0 ? 1.1 : 1 / 1.1;
-        _zoom = Math.Clamp(_zoom, 0.3, 5.0);
+        _zoom = Math.Clamp(zoom, 0.3, 5.0);
+        _panX = panX;
+        _panY = panY;
+        InvokeAsync(StateHasChanged);
     }
 
     [JSInvokable]
