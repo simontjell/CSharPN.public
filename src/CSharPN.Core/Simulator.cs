@@ -9,6 +9,8 @@ public sealed class TransitionFiredEventArgs(
 {
     public Transition Transition { get; } = transition;
     public BindingSnapshot Binding { get; } = binding;
+
+    /// <summary>Number of this occurrence, counted from the creation of the simulator.</summary>
     public int StepNumber { get; } = stepNumber;
 }
 
@@ -19,27 +21,34 @@ public sealed record SimulationOptions
     /// <summary>Maximum number of transition firings before stopping.</summary>
     public int MaxSteps { get; init; } = 10_000;
 
-    /// <summary>Source of randomness. Null = new <see cref="Random"/>() each run.</summary>
+    /// <summary>Source of randomness for this run. Null = the simulator's own.</summary>
     public Random? Random { get; init; }
-
-    /// <summary>When true (default), the simulator stops as soon as no transition is enabled.</summary>
-    public bool StopOnDeadlock { get; init; } = true;
 
     /// <summary>Optional logger called with a description string at each step.</summary>
     public Action<string>? Logger { get; init; }
 }
 
+/// <summary>Result of a <see cref="CpnSimulator.Run(SimulationOptions?)"/>.</summary>
+/// <param name="Steps">Number of binding elements that occurred during this run.</param>
+/// <param name="IsDeadlock">True when the run ended in a dead marking.</param>
+/// <param name="TerminationReason">Why the run ended, for display.</param>
 public sealed record SimulationResult(int Steps, bool IsDeadlock, string TerminationReason);
 
 // ── Simulator ─────────────────────────────────────────────────────────────────
 
 /// <summary>
-/// Drives the execution of a <see cref="CpnModel"/> by selecting and firing
-/// enabled (transition, binding) pairs.
+/// Executes a <see cref="CpnModel"/>: repeatedly picks one enabled binding element, uniformly
+/// at random among all enabled binding elements of all transitions, and lets it occur.
 /// </summary>
+/// <remarks>
+/// For a <see cref="TimedCpnModel"/> the simulator also maintains the global clock (Jensen
+/// &amp; Kristensen 2009, Chapter 10): when no binding element is enabled at the current model
+/// time, the clock advances to the earliest time at which one is. A marking is dead only when
+/// nothing is enabled now or at any later time.
+/// </remarks>
 public sealed class CpnSimulator
 {
-    private Random _random = new();
+    private readonly Random _random;
     private int _stepCount;
 
     public CpnModel Model { get; }
@@ -47,18 +56,22 @@ public sealed class CpnSimulator
     /// <summary>Raised after each transition firing.</summary>
     public event EventHandler<TransitionFiredEventArgs>? TransitionFired;
 
-    /// <summary>Raised when no transitions are enabled (deadlock state reached).</summary>
+    /// <summary>Raised when a dead marking is reached.</summary>
     public event EventHandler? DeadlockReached;
 
-    public CpnSimulator(CpnModel model)
+    /// <param name="model">The model to execute.</param>
+    /// <param name="random">Source of randomness; pass a seeded instance for reproducible runs.</param>
+    public CpnSimulator(CpnModel model, Random? random = null)
     {
-        Model = model;
+        Model   = model;
+        _random = random ?? new Random();
     }
 
     // ── Inspection ────────────────────────────────────────────────────────────
 
     /// <summary>
-    /// Returns all currently enabled (transition, binding) pairs.
+    /// Returns all binding elements enabled in the current marking (and, for a timed model,
+    /// at the current model time).
     /// </summary>
     public IReadOnlyList<(Transition Transition, BindingSnapshot Binding)> GetEnabled()
     {
@@ -74,85 +87,129 @@ public sealed class CpnSimulator
         return result;
     }
 
-    // ── Single step ───────────────────────────────────────────────────────────
+    // ── Model time ────────────────────────────────────────────────────────────
 
     /// <summary>
-    /// Fires a uniformly random enabled (transition, binding) pair.
-    /// Returns <c>false</c> if no transition is enabled (deadlock).
+    /// Timed models: if no binding element is enabled at the current model time, advances the
+    /// global clock to the earliest time at which one is. Returns true if the clock moved.
+    /// Does nothing for an untimed model, or when nothing will ever be enabled.
     /// </summary>
-    public bool Step()
+    public bool AdvanceClock()
     {
-        // "Pick an enabled binding" and "fire it" must be one atomic unit: another
-        // thread firing in between would invalidate the binding we picked.
-        TransitionFiredEventArgs args;
         lock (Model.SyncRoot)
         {
-            var enabled = GetEnabledLocked();
-            if (enabled.Count == 0)
-            {
-                DeadlockReached?.Invoke(this, EventArgs.Empty);
-                return false;
-            }
-            var (t, b) = enabled[_random.Next(enabled.Count)];
-            args = FireLocked(t, b);
+            var before = Model.Clock;
+            EnabledAfterAdvancing(limit: null);
+            return Model.Clock != before;
         }
-        TransitionFired?.Invoke(this, args);
-        return true;
     }
 
     /// <summary>
-    /// Fires a specific (transition, binding) pair. Use this for deterministic
-    /// step-by-step control, e.g. in tests or interactive simulators.
+    /// The binding elements enabled at the earliest model time ≥ now at which any is enabled,
+    /// with the clock advanced to that time. Empty when the marking is dead, or when the next
+    /// enabling lies beyond <paramref name="limit"/> — the clock is never moved past the limit,
+    /// and it is left unchanged when nothing becomes enabled.
     /// </summary>
+    private List<(Transition, BindingSnapshot)> EnabledAfterAdvancing(CpnTime? limit)
+    {
+        var enabled = GetEnabledLocked();
+        if (enabled.Count > 0 || Model is not TimedCpnModel timed) return enabled;
+
+        var start = timed.GlobalClock;
+        while (enabled.Count == 0)
+        {
+            var next = timed.GetNextReadyTime(timed.GlobalClock);
+            if (next is null || next > limit)
+            {
+                timed.SetClock(start);
+                break;
+            }
+            timed.SetClock(next.Value);
+            enabled = GetEnabledLocked();
+        }
+        return enabled;
+    }
+
+    // ── Single step ───────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Lets a uniformly random enabled binding element occur, advancing the clock of a timed
+    /// model first when nothing is enabled at the current time.
+    /// Returns <c>false</c> if the marking is dead.
+    /// </summary>
+    public bool Step() => Step(_random, limit: null, logger: null) == StepOutcome.Fired;
+
+    internal enum StepOutcome { Fired, Dead, BeyondLimit }
+
+    internal StepOutcome Step(Random random, CpnTime? limit, Action<string>? logger)
+    {
+        // "Pick an enabled binding element" and "let it occur" must be one atomic unit:
+        // another thread firing in between would invalidate the binding we picked.
+        TransitionFiredEventArgs args;
+        lock (Model.SyncRoot)
+        {
+            var before  = Model.Clock;
+            var enabled = EnabledAfterAdvancing(limit);
+            if (enabled.Count == 0)
+            {
+                bool dead = Model is not TimedCpnModel timed || timed.GetNextReadyTime(timed.GlobalClock) is null;
+                if (!dead) return StepOutcome.BeyondLimit;
+                logger?.Invoke("Dead marking – no enabled binding elements.");
+                DeadlockReached?.Invoke(this, EventArgs.Empty);
+                return StepOutcome.Dead;
+            }
+
+            if (Model.Clock != before) logger?.Invoke($"  [Clock: {before} → {Model.Clock}]");
+            var (t, b) = enabled[random.Next(enabled.Count)];
+            logger?.Invoke(Model is TimedCpnModel
+                ? $"  t={Model.Clock.Value,5} step {_stepCount + 1,4}: {t.Name} [{b}]"
+                : $"Step {_stepCount + 1,4}: {t.Name} [{b}]");
+            args = FireLocked(t, b);
+        }
+        TransitionFired?.Invoke(this, args);
+        return StepOutcome.Fired;
+    }
+
+    /// <summary>
+    /// Lets a specific binding element occur. Use this for deterministic step-by-step control,
+    /// e.g. in tests or interactive simulators.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The binding element is not enabled.</exception>
     public void Step(Transition transition, BindingSnapshot binding)
-        => FireInternal(transition, binding);
+    {
+        TransitionFiredEventArgs args;
+        lock (Model.SyncRoot) args = FireLocked(transition, binding);
+        TransitionFired?.Invoke(this, args);
+    }
 
     // ── Full run ──────────────────────────────────────────────────────────────
 
     /// <summary>
-    /// Runs the simulation until deadlock or <see cref="SimulationOptions.MaxSteps"/> is reached.
+    /// Runs the simulation until a dead marking or <see cref="SimulationOptions.MaxSteps"/> is reached.
     /// </summary>
     public SimulationResult Run(SimulationOptions? options = null)
     {
         options ??= new SimulationOptions();
-        _random = options.Random ?? new Random();
-
-        for (int i = 0; i < options.MaxSteps; i++)
-        {
-            // The lock is taken per step, not around the whole run, so a concurrent
-            // driver of the same model is not starved for the duration of the run.
-            TransitionFiredEventArgs args;
-            lock (Model.SyncRoot)
-            {
-                var enabled = GetEnabledLocked();
-
-                if (enabled.Count == 0)
-                {
-                    const string reason = "Deadlock – no enabled transitions.";
-                    options.Logger?.Invoke(reason);
-                    DeadlockReached?.Invoke(this, EventArgs.Empty);
-                    return new SimulationResult(_stepCount, IsDeadlock: true, reason);
-                }
-
-                var (t, b) = enabled[_random.Next(enabled.Count)];
-                options.Logger?.Invoke($"Step {_stepCount + 1,4}: {t.Name} [{b}]");
-                args = FireLocked(t, b);
-            }
-            TransitionFired?.Invoke(this, args);
-        }
-
-        var maxReason = $"Maximum steps ({options.MaxSteps}) reached.";
-        options.Logger?.Invoke(maxReason);
-        return new SimulationResult(_stepCount, IsDeadlock: false, maxReason);
+        var (steps, outcome) = Run(options.MaxSteps, options.Random, limit: null, options.Logger);
+        return outcome == StepOutcome.Dead
+            ? new SimulationResult(steps, IsDeadlock: true, "Deadlock – no enabled transitions.")
+            : new SimulationResult(steps, IsDeadlock: false, $"Maximum steps ({options.MaxSteps}) reached.");
     }
 
-    // ── Internal ──────────────────────────────────────────────────────────────
-
-    private void FireInternal(Transition t, BindingSnapshot b)
+    /// <summary>
+    /// Steps until <paramref name="maxSteps"/> binding elements have occurred (outcome
+    /// <see cref="StepOutcome.Fired"/>) or a step could not be taken. The lock is taken per
+    /// step, not around the whole run, so a concurrent driver of the model is not starved.
+    /// </summary>
+    internal (int Steps, StepOutcome Outcome) Run(int maxSteps, Random? random, CpnTime? limit, Action<string>? logger)
     {
-        TransitionFiredEventArgs args;
-        lock (Model.SyncRoot) args = FireLocked(t, b);
-        TransitionFired?.Invoke(this, args);
+        random ??= _random;
+        for (int steps = 0; steps < maxSteps; steps++)
+        {
+            var outcome = Step(random, limit, logger);
+            if (outcome != StepOutcome.Fired) return (steps, outcome);
+        }
+        return (maxSteps, StepOutcome.Fired);
     }
 
     /// <summary>Fires and bumps the step counter. Caller must hold <see cref="CpnModel.SyncRoot"/>.</summary>

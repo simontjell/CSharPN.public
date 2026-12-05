@@ -386,7 +386,7 @@ public class EnumerationAndLockTests
     }
 
     [Fact]
-    public void Concurrent_simulators_on_one_model_never_fire_a_stale_binding()
+    public async Task Concurrent_simulators_on_one_model_never_fire_a_stale_binding()
     {
         // Two drivers step the same model in parallel; every step is enumerate-then-fire
         // under the model lock, so a binding picked by one thread cannot be invalidated
@@ -397,8 +397,8 @@ public class EnumerationAndLockTests
         var tasks = new[] { simA, simB }
             .Select(sim => Task.Run(() => { for (int i = 0; i < 20; i++) sim.Step(); }))
             .ToArray();
-        var run = () => Task.WaitAll(tasks);
-        run.Should().NotThrow();
+        var run = () => Task.WhenAll(tasks);
+        await run.Should().NotThrowAsync();
         net.Places.Sum(p => p.TotalTokenCount).Should().Be(100 - 2 * 40);
     }
 }

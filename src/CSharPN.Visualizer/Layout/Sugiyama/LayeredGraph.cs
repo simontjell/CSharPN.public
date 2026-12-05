@@ -40,7 +40,7 @@ internal sealed class LNode
 }
 
 /// <summary>One drawn arc of the model, attached to the layout edge that carries it.</summary>
-internal sealed record ArcRef(string FromId, string ToId, bool OppositeToEdge);
+internal sealed record ArcRef(string FromId, string ToId, bool OppositeToEdge, int Index = 0);
 
 /// <summary>
 /// An edge of the layered graph in DAG orientation (after cycle removal). Parallel arcs

@@ -26,6 +26,11 @@ internal interface IPlaceInternal : IPlace
     void SetMarkingObject(object marking);
     /// <summary>Multiset sum <c>a + b</c> of two boxed markings of this place's colour set.</summary>
     object AddMarkingObject(object a, object b);
+    /// <summary>
+    /// The earliest time stamp later than <paramref name="clock"/> on a token of this place;
+    /// <see langword="null"/> when there is none (always, on an untimed place).
+    /// </summary>
+    CpnTime? NextTimeStampAfter(CpnTime clock);
 }
 
 /// <summary>
@@ -33,7 +38,7 @@ internal interface IPlaceInternal : IPlace
 /// Holds a <see cref="Multiset{T}"/> as its current marking.
 /// </summary>
 public sealed class Place<T> : IPlaceInternal
-    where T : notnull, IEquatable<T>
+    where T : notnull
 {
     public string Name { get; }
 
@@ -49,8 +54,23 @@ public sealed class Place<T> : IPlaceInternal
         internal set => _marking = value;
     }
 
+    /// <summary>
+    /// Tokens are values: two tokens of the same colour are indistinguishable. A colour set
+    /// therefore needs value equality — a value type (int, an enum, a record struct), a
+    /// record, a string, or a class that defines its own equality.
+    /// </summary>
+    private static readonly bool HasValueEquality =
+        typeof(T).IsValueType
+        || typeof(IEquatable<T>).IsAssignableFrom(typeof(T))
+        || typeof(T).GetMethod(nameof(Equals), [typeof(object)])!.DeclaringType != typeof(object);
+
     public Place(string name, Multiset<T>? initial = null)
     {
+        if (!HasValueEquality)
+            throw new InvalidOperationException(
+                $"Place \"{name}\": {typeof(T).Name} cannot be a colour set because it compares by reference, " +
+                "so two tokens with the same contents would be different colours. Use a record, a value " +
+                "type, or a class that implements IEquatable<T>.");
         Name = name;
         InitialMarking = initial ?? Multiset<T>.Empty;
         _marking = InitialMarking;
@@ -68,6 +88,20 @@ public sealed class Place<T> : IPlaceInternal
     object IPlaceInternal.GetMarkingObject() => Marking;
     void IPlaceInternal.SetMarkingObject(object marking) => Marking = (Multiset<T>)marking;
     object IPlaceInternal.AddMarkingObject(object a, object b) => (Multiset<T>)a + (Multiset<T>)b;
+
+    private static readonly bool IsTimed = typeof(ITimedToken).IsAssignableFrom(typeof(T));
+
+    CpnTime? IPlaceInternal.NextTimeStampAfter(CpnTime clock)
+    {
+        if (!IsTimed) return null;
+        CpnTime? min = null;
+        foreach (var token in _marking.DistinctItems())
+        {
+            var stamp = ((ITimedToken)token).ReadyAt;
+            if (stamp > clock && (min is null || stamp < min.Value)) min = stamp;
+        }
+        return min;
+    }
 
     /// <summary>
     /// Adds one token to the current marking.

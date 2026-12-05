@@ -113,13 +113,14 @@ public sealed class Var<T> : IVar
     /// </summary>
     /// <param name="name">Display name of the variable.</param>
     /// <param name="domain">
-    /// Explicit colour-set enumeration used when the variable occurs as a free variable.
+    /// Explicit colour-set enumeration used when the variable occurs as a free variable
+    /// (a set: repeated values count once).
     /// Defaults to all values for <see cref="bool"/> and enum types, otherwise <see langword="null"/>.
     /// </param>
     public Var(string name, IEnumerable<T>? domain = null)
     {
         Name   = name ?? "";
-        Domain = domain is not null ? domain.ToList().AsReadOnly() : DefaultDomain();
+        Domain = domain is not null ? domain.Distinct().ToList().AsReadOnly() : DefaultDomain();
     }
 
     private static IReadOnlyCollection<T>? DefaultDomain()

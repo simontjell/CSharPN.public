@@ -1,5 +1,6 @@
 using CSharPN.Core;
 using CSharPN.Visualizer.Layout;
+using CSharPN.Visualizer.Services;
 using TimedExamples;
 using FluentAssertions;
 using Xunit;
@@ -72,8 +73,42 @@ public class LayoutEngineTests(ITestOutputHelper output)
         var r = LayoutEngine.Compute(model);
         var expected = model.Transitions
             .SelectMany(t => t.GetArcViews().Select(av => av.Direction == ArcDirection.Input ? (av.Place.Name, t.Name) : (t.Name, av.Place.Name)))
-            .Distinct().ToList();
+            .ToList();
+        // Parallel arcs (several arcs between the same place and transition) are each drawn.
         r.Arcs.Select(a => (a.FromId, a.ToId)).Should().BeEquivalentTo(expected);
+        r.Arcs.Select(a => a.Key).Should().OnlyHaveUniqueItems();
+    }
+
+    [Fact]
+    public void Parallel_arcs_are_drawn_as_distinct_lines_with_distinct_keys()
+    {
+        // StartEating takes two forks: .Input(Forks, f1).Input(Forks, f2)
+        var r = LayoutEngine.Compute(new DiningPhilosophers());
+        var forks = r.Arcs.Where(a => a.FromId == "Forks" && a.ToId == "StartEating").ToList();
+        forks.Select(a => a.Index).Should().Equal(0, 1);
+        forks.Select(a => a.Key).Should().Equal("Forks|StartEating", "Forks|StartEating|1");
+        forks[0].Waypoints.Should().NotBeEmpty();
+        forks[1].Waypoints.Should().NotBeEmpty();
+        forks[0].Waypoints.Should().NotBeEquivalentTo(forks[1].Waypoints);
+        // Same direction, so they lie on opposite sides of the centre line.
+        forks.Select(a => a.Lane).Should().Equal(-12, 12);
+    }
+
+    [Fact]
+    public void A_double_arc_keeps_both_lines_on_their_own_left()
+    {
+        var r = LayoutEngine.Compute([("P", true), ("T", false)], [("P", "T"), ("T", "P")]);
+        r.Arcs.Select(a => a.Lane).Should().Equal(12, 12);
+        r.Arcs.Select(a => a.Index).Should().Equal(0, 0);
+    }
+
+    [Fact]
+    public void Inscriptions_of_parallel_arcs_are_kept_apart()
+    {
+        var inscriptions = ArcInscriptions.ByArcKey(new DiningPhilosophers().Transitions);
+        inscriptions["Forks|StartEating"].Should().Be("f1");
+        inscriptions["Forks|StartEating|1"].Should().Be("f2");
+        inscriptions["Hungry|StartEating"].Should().Be("p");
     }
 
     [Theory, MemberData(nameof(Models))]

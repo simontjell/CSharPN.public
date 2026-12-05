@@ -12,8 +12,6 @@ public sealed class SimulationService : IAsyncDisposable
 {
     private CpnModel?            _model;
     private CpnSimulator?        _sim;
-    private TimedCpnModel?       _timedModel;
-    private TimedCpnSimulator?   _timedSim;
     private CancellationTokenSource? _cts;
     private readonly SemaphoreSlim _lock = new(1, 1);
 
@@ -27,7 +25,7 @@ public sealed class SimulationService : IAsyncDisposable
 
     public CpnModel? Model => _model;
 
-    public CpnTime? GlobalClock => _timedSim?.GlobalClock;
+    public CpnTime? GlobalClock => (_model as TimedCpnModel)?.GlobalClock;
 
     public IReadOnlyList<PageGroup>? PageGroups { get; private set; }
 
@@ -103,14 +101,11 @@ public sealed class SimulationService : IAsyncDisposable
             _model      = model;
             ModelName   = name;
             _sim        = new CpnSimulator(model);
-            _timedModel = model as TimedCpnModel;
-            _timedSim   = _timedModel != null ? new TimedCpnSimulator(_timedModel) : null;
             var hier = model as HierarchicalCpnModel;
             PageGroups  = hier?.GetPageGroups();
             PageNames   = hier?.GetPageNames();
             CurrentPage = null;
             StepCount   = 0;
-            IsDeadlock  = false;
             LoadLayout();
             Layout      = ComputeCurrentLayout();
 
@@ -145,9 +140,8 @@ public sealed class SimulationService : IAsyncDisposable
     private bool StepLocked()
     {
         if (_sim == null || IsDeadlock) return false;
-        var ok = _timedSim != null ? _timedSim.Step() : _sim.Step();
-        StepCount++;
-        if (!ok) IsDeadlock = true;
+        var ok = _sim.Step();
+        if (ok) StepCount++;
         RefreshEnabled();
         return ok;
     }
@@ -173,9 +167,12 @@ public sealed class SimulationService : IAsyncDisposable
             }
         }
         catch (OperationCanceledException) { }
-
-        IsRunning = false;
-        StateChanged?.Invoke();
+        catch (ObjectDisposedException) { }   // the run was stopped (and its token source disposed) while stepping
+        finally
+        {
+            IsRunning = false;
+            StateChanged?.Invoke();
+        }
     }
 
     public void PauseRun() => _cts?.Cancel();
@@ -188,12 +185,9 @@ public sealed class SimulationService : IAsyncDisposable
         try
         {
             StopRunLocked();
-            _model?.Reset();
-            _timedSim?.ResetClock();
-            _sim      = _model != null ? new CpnSimulator(_model) : null;
-            _timedSim = _timedModel != null ? new TimedCpnSimulator(_timedModel) : null;
+            if (_model != null)
+                lock (_model.SyncRoot) _model.Reset();   // marking and, for a timed model, the clock
             StepCount  = 0;
-            IsDeadlock = false;
             LastMigration = null;
             RefreshEnabled();
         }
@@ -208,14 +202,18 @@ public sealed class SimulationService : IAsyncDisposable
         await _lock.WaitAsync();
         try
         {
-            if (_sim == null || IsDeadlock) return;
-            if (_timedSim != null) _timedSim.Step(t, b);
-            else _sim.Step(t, b);
-            StepCount++;
+            if (_sim == null) return;
+            try
+            {
+                _sim.Step(t, b);
+                StepCount++;
+            }
+            catch (InvalidOperationException)
+            {
+                // The binding went stale: another driver of the model fired since the UI
+                // listed it. Refresh below and let the user pick again.
+            }
             RefreshEnabled();
-            if (EnabledBindings.Count == 0)
-                IsDeadlock = _timedModel == null
-                    || _timedModel.GetNextReadyTime(_timedModel.GlobalClock) == null;
         }
         finally { _lock.Release(); }
         StateChanged?.Invoke();
@@ -272,13 +270,14 @@ public sealed class SimulationService : IAsyncDisposable
         /// <summary>
         /// User drag offsets for movable labels attached to this entity, keyed by
         /// label kind (e.g. "inscription", "guard", "type", "init"). For arcs the
-        /// owning entity id is "fromId|toId".
+        /// owning entity id is the arc's <see cref="LayoutArc.Key"/> ("fromId|toId", with
+        /// "|index" appended for the second and later of several parallel arcs).
         /// </summary>
         public Dictionary<string, LabelOffset>? Labels { get; set; }
 
         /// <summary>
         /// User-placed arc waypoints (bends). Only set for arc entries, whose id is
-        /// "fromId|toId".
+        /// the arc's <see cref="LayoutArc.Key"/>.
         /// </summary>
         public List<LayoutPoint>? Bends { get; set; }
     }
@@ -384,27 +383,26 @@ public sealed class SimulationService : IAsyncDisposable
     }
 
     /// <summary>Record user-placed arc waypoints (bends) and persist them.</summary>
-    public void SaveArcBends(string fromId, string toId, IReadOnlyList<(double X, double Y)> bends)
+    /// <param name="arcKey">The arc's <see cref="LayoutArc.Key"/>.</param>
+    public void SaveArcBends(string arcKey, IReadOnlyList<(double X, double Y)> bends)
     {
-        var node = EnsureNode($"{fromId}|{toId}");
+        var node = EnsureNode(arcKey);
         node.Bends = bends.Count == 0
             ? null
             : bends.Select(b => new LayoutPoint { X = Math.Round(b.X, 1), Y = Math.Round(b.Y, 1) }).ToList();
         PersistLayout();
     }
 
-    /// <summary>Returns user-placed arc bends for the current page, keyed by (fromId, toId).</summary>
-    public Dictionary<(string From, string To), List<(double X, double Y)>> GetCurrentArcBends()
+    /// <summary>Returns user-placed arc bends for the current page, keyed by <see cref="LayoutArc.Key"/>.</summary>
+    public Dictionary<string, List<(double X, double Y)>> GetCurrentArcBends()
     {
-        var result = new Dictionary<(string, string), List<(double X, double Y)>>();
+        var result = new Dictionary<string, List<(double X, double Y)>>();
         var pageKey = CurrentPage ?? "";
         if (!_layoutData.TryGetValue(pageKey, out var page)) return result;
         foreach (var (id, n) in page)
         {
             if (n.Bends is not { Count: > 0 }) continue;
-            var sep = id.IndexOf('|');
-            if (sep <= 0 || sep >= id.Length - 1) continue;
-            result[(id[..sep], id[(sep + 1)..])] = n.Bends.Select(p => (p.X, p.Y)).ToList();
+            result[id] = n.Bends.Select(p => (p.X, p.Y)).ToList();
         }
         return result;
     }
@@ -460,11 +458,14 @@ public sealed class SimulationService : IAsyncDisposable
 
     private void RefreshEnabled()
     {
-        if (_sim == null) { EnabledBindings = []; return; }
+        if (_sim == null) { EnabledBindings = []; IsDeadlock = false; return; }
         // For timed models: advance the clock when nothing is currently enabled
         // so the UI shows what is actually fireable on the next step.
-        _timedSim?.AdvanceClock();
+        _sim.AdvanceClock();
         EnabledBindings = _sim.GetEnabled();
+        // The clock now stands at the earliest time anything is enabled, so an empty list
+        // means nothing is enabled now or later: the marking is dead.
+        IsDeadlock = EnabledBindings.Count == 0;
     }
 
     private void StopRunLocked()

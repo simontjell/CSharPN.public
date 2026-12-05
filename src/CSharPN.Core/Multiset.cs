@@ -18,6 +18,15 @@ public sealed class Multiset<T> : IEnumerable<T>, IEquatable<Multiset<T>>
 
     private Multiset(Dictionary<T, int> data) => _data = data;
 
+    /// <summary>Builds a multiset from a sequence in one pass (duplicates become multiplicity).</summary>
+    internal static Multiset<T> From(IEnumerable<T> items)
+    {
+        var d = new Dictionary<T, int>(Eq);
+        foreach (var item in items)
+            d[item] = (d.TryGetValue(item, out var n) ? n : 0) + 1;
+        return d.Count == 0 ? Empty : new Multiset<T>(d);
+    }
+
     /// <summary>How many copies of <paramref name="item"/> are in this multiset.</summary>
     public int Count(T item) => _data.TryGetValue(item, out var n) ? n : 0;
 
@@ -139,8 +148,8 @@ public sealed class Multiset<T> : IEnumerable<T>, IEquatable<Multiset<T>>
         return hash;
     }
 
-    public static bool operator ==(Multiset<T> a, Multiset<T> b) => a.Equals(b);
-    public static bool operator !=(Multiset<T> a, Multiset<T> b) => !a.Equals(b);
+    public static bool operator ==(Multiset<T>? a, Multiset<T>? b) => a is null ? b is null : a.Equals(b);
+    public static bool operator !=(Multiset<T>? a, Multiset<T>? b) => !(a == b);
 
     // ── Display ───────────────────────────────────────────────────────────────
 
@@ -163,20 +172,10 @@ public sealed class Multiset<T> : IEnumerable<T>, IEquatable<Multiset<T>>
 public static class Multiset
 {
     /// <summary>Creates a multiset from a sequence of tokens (duplicates become multiplicity).</summary>
-    public static Multiset<T> Of<T>(params T[] items) where T : notnull
-    {
-        var result = Multiset<T>.Empty;
-        foreach (var item in items) result = result.Add(item);
-        return result;
-    }
+    public static Multiset<T> Of<T>(params T[] items) where T : notnull => Multiset<T>.From(items);
 
     /// <summary>Creates a multiset from an enumerable.</summary>
-    public static Multiset<T> Of<T>(IEnumerable<T> items) where T : notnull
-    {
-        var result = Multiset<T>.Empty;
-        foreach (var item in items) result = result.Add(item);
-        return result;
-    }
+    public static Multiset<T> Of<T>(IEnumerable<T> items) where T : notnull => Multiset<T>.From(items);
 
     /// <summary>Creates a multiset with <paramref name="times"/> copies of <paramref name="item"/>.</summary>
     public static Multiset<T> Repeat<T>(T item, int times) where T : notnull =>

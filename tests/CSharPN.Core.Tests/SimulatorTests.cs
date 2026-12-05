@@ -134,6 +134,59 @@ public class SimulatorTests
         model.GetState().Should().Be(initial);
     }
 
+    [Fact]
+    public void Run_reports_the_steps_of_that_run()
+    {
+        var model = new DeadlockNet();
+        var sim = new CpnSimulator(model);
+        var first = sim.Run();
+        model.Reset();
+        sim.Run().Steps.Should().Be(first.Steps);
+    }
+
+    [Fact]
+    public void A_seeded_simulator_is_reproducible_step_by_step()
+    {
+        string Trace(int seed)
+        {
+            var model = new ProducerConsumer(bufferSize: 3);
+            var sim = new CpnSimulator(model, new Random(seed));
+            var fired = new List<string>();
+            sim.TransitionFired += (_, e) => fired.Add($"{e.Transition.Name}[{e.Binding}]");
+            for (int i = 0; i < 25; i++) sim.Step();
+            return string.Join(";", fired);
+        }
+        Trace(5).Should().Be(Trace(5));
+    }
+
+    // ── Names identify places and transitions ─────────────────────────────────
+
+    [Fact]
+    public void Place_names_are_unique_within_a_model()
+    {
+        var act = () => new DuplicateNamesNet(places: true);
+        act.Should().Throw<InvalidOperationException>().WithMessage("*already has a place named 'P'*");
+    }
+
+    [Fact]
+    public void Transition_names_are_unique_within_a_model()
+    {
+        var act = () => new DuplicateNamesNet(places: false);
+        act.Should().Throw<InvalidOperationException>().WithMessage("*already has a transition named 'T'*");
+    }
+
+    private sealed class DuplicateNamesNet : CpnModel
+    {
+        public DuplicateNamesNet(bool places)
+        {
+            var p = AddPlace("P", Multiset.Of(1));
+            if (places) AddPlace("P", Multiset.Of(2));
+            var x = new Var<int>("x");
+            AddTransition("T").Input(p, x).Build();
+            if (!places) AddTransition("T").Input(p, x).Build();
+        }
+    }
+
     // ── Deterministic stepping ────────────────────────────────────────────────
 
     [Fact]

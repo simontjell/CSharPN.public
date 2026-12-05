@@ -3,27 +3,37 @@ namespace CSharPN.Core;
 // ── CpnState ──────────────────────────────────────────────────────────────────
 
 /// <summary>
-/// An immutable snapshot of all place markings in a model.
-/// Used for state-space exploration and for resetting the model to a prior state.
+/// An immutable snapshot of the state of a model: the marking of every place and, for a
+/// timed model, the value of the global clock (Jensen &amp; Kristensen 2009, Chapter 10: the
+/// state of a timed CPN is a timed marking together with the clock).
+/// Used for state-space exploration and for restoring a model to a prior state.
 /// </summary>
+/// <remarks>
+/// Places are identified by name, which is unique within a model, so the states of two
+/// instances of the same model class can be compared.
+/// </remarks>
 public sealed class CpnState : IEquatable<CpnState>
 {
     internal readonly IReadOnlyDictionary<IPlace, object> Markings;
 
-    internal CpnState(Dictionary<IPlace, object> markings)
+    /// <summary>The global clock of a timed model; <see langword="null"/> for an untimed model.</summary>
+    public CpnTime? Clock { get; }
+
+    internal CpnState(IReadOnlyDictionary<IPlace, object> markings, CpnTime? clock = null)
     {
         Markings = markings;
+        Clock    = clock;
     }
+
+    internal CpnState WithClock(CpnTime clock) => new(Markings, clock);
 
     public bool Equals(CpnState? other)
     {
         if (other is null) return false;
         if (ReferenceEquals(this, other)) return true;
-        if (Markings.Count != other.Markings.Count) return false;
+        if (Clock != other.Clock || Markings.Count != other.Markings.Count) return false;
 
-        // Build a name → marking view of the other state for cross-instance comparison
         var otherByName = other.Markings.ToDictionary(k => k.Key.Name, k => k.Value);
-
         foreach (var kvp in Markings)
             if (!otherByName.TryGetValue(kvp.Key.Name, out var v) || !kvp.Value.Equals(v))
                 return false;
@@ -34,19 +44,20 @@ public sealed class CpnState : IEquatable<CpnState>
 
     public override int GetHashCode()
     {
-        int hash = 0;
+        int hash = Clock.GetHashCode();
         foreach (var kvp in Markings)
             hash ^= HashCode.Combine(kvp.Key.Name, kvp.Value.GetHashCode());
         return hash;
     }
 
-    /// <summary>Compact textual representation of all place markings.</summary>
+    /// <summary>Compact textual representation of all place markings (and the clock, when timed).</summary>
     public override string ToString()
     {
         var parts = Markings
             .OrderBy(k => k.Key.Name, StringComparer.Ordinal)
             .Select(k => $"{k.Key.Name}: {k.Value}");
-        return "{" + string.Join(", ", parts) + "}";
+        var marking = "{" + string.Join(", ", parts) + "}";
+        return Clock is { } clock ? $"{marking} {clock}" : marking;
     }
 }
 
@@ -98,22 +109,22 @@ public abstract class CpnModel
     // ── Registration (called from constructors of derived classes) ─────────────
 
     /// <summary>Creates and registers a new place with an optional initial marking.</summary>
-    protected Place<T> AddPlace<T>(string name, Multiset<T>? initial = null) where T : notnull, IEquatable<T>
+    protected Place<T> AddPlace<T>(string name, Multiset<T>? initial = null) where T : notnull
     {
         var place = new Place<T>(name ?? Pluralize<T>(), initial);
-        _places.Add(place);
+        InjectPlace(place);
         return place;
     }
 
-    protected Place<T> AddPlace<T>(T initial) where T : notnull, IEquatable<T>
+    protected Place<T> AddPlace<T>(T initial) where T : notnull
         => AddPlace<T>(Multiset.Of(initial));
 
-    protected Place<T> AddPlace<T>(string name, T initial) where T : notnull, IEquatable<T>
+    protected Place<T> AddPlace<T>(string name, T initial) where T : notnull
         => AddPlace<T>(name, Multiset.Of(initial));
-    protected Place<T> AddPlace<T>(string name) where T : notnull, IEquatable<T>
+    protected Place<T> AddPlace<T>(string name) where T : notnull
         => AddPlace<T>(name, null);
 
-    protected Place<T> AddPlace<T>(Multiset<T>? initial = null) where T : notnull, IEquatable<T>
+    protected Place<T> AddPlace<T>(Multiset<T>? initial = null) where T : notnull
         => AddPlace<T>(Pluralize<T>(), initial);
 
     private static string Pluralize<T>()
@@ -125,8 +136,18 @@ public abstract class CpnModel
     /// </summary>
     protected TransitionBuilder AddTransition(string name) => new(name, this);
 
+    /// <summary>
+    /// The global clock the transitions of this model are enabled against. Zero and never
+    /// advancing in an untimed model.
+    /// </summary>
+    internal virtual CpnTime Clock => CpnTime.Zero;
+
     internal void RegisterTransition(Transition t)
     {
+        if (_transitions.Any(x => x.Name == t.Name))
+            throw new InvalidOperationException(
+                $"Model '{Name}' already has a transition named '{t.Name}'. Transition names identify " +
+                "binding elements and must be unique within a model.");
         ValidateUniqueVariableNames(t);
         _transitions.Add(t);
     }
@@ -154,11 +175,18 @@ public abstract class CpnModel
     }
 
     /// <summary>
-    /// Injects a place created outside this model (e.g. in a sub-page) into
-    /// this model's place list so it participates in Reset / GetState / SetState.
-    /// Used by <see cref="HierarchicalCpnModel"/>.
+    /// Adds a place to this model's place list so it participates in Reset / GetState /
+    /// SetState; also how <see cref="HierarchicalCpnModel"/> takes over the places of a sub-page.
     /// </summary>
-    internal void InjectPlace(IPlace place) => _places.Add(place);
+    internal void InjectPlace(IPlace place)
+    {
+        if (_places.Any(p => p.Name == place.Name))
+            throw new InvalidOperationException(
+                $"Model '{Name}' already has a place named '{place.Name}'. Place names identify the " +
+                "places of a marking and must be unique within a model (give the places of each " +
+                "instance of a sub-page distinct names).");
+        _places.Add(place);
+    }
 
     // ── Public structure ──────────────────────────────────────────────────────
 
@@ -176,7 +204,7 @@ public abstract class CpnModel
     /// it twice is enabled.
     /// </summary>
     public bool IsEnabled(IReadOnlyList<BindingSnapshot> step)
-        => TryComputeStep(step, produce: false) is not null;
+        => StepRule.TryCompute(Owned(step), produce: false) is not null;
 
     /// <inheritdoc cref="IsEnabled(IReadOnlyList{BindingSnapshot})"/>
     public bool IsEnabled(params BindingSnapshot[] step) => IsEnabled((IReadOnlyList<BindingSnapshot>)step);
@@ -189,66 +217,34 @@ public abstract class CpnModel
     /// </summary>
     /// <exception cref="InvalidOperationException">The step is not enabled in the current marking.</exception>
     public void Occur(IReadOnlyList<BindingSnapshot> step)
-    {
-        var (afterRemoval, produced) = TryComputeStep(step, produce: true)
-            ?? throw new InvalidOperationException("The step is not enabled in the current marking.");
-
-        foreach (var (place, m) in afterRemoval)
-            ((IPlaceInternal)place).SetMarkingObject(m);
-        foreach (var (place, tokens) in produced)
-            place.SetMarkingObject(place.AddMarkingObject(place.GetMarkingObject(), tokens));
-    }
+        => StepRule.Apply(StepRule.TryCompute(Owned(step), produce: true)
+            ?? throw new InvalidOperationException("The step is not enabled in the current marking."));
 
     /// <inheritdoc cref="Occur(IReadOnlyList{BindingSnapshot})"/>
     public void Occur(params BindingSnapshot[] step) => Occur((IReadOnlyList<BindingSnapshot>)step);
 
-    /// <summary>
-    /// Folds every binding element of the step through the marking: guards are checked and
-    /// the input demands are subtracted cumulatively, so the sum over the step is compared
-    /// with <c>M(p)</c>. Returns <see langword="null"/> when the step is not enabled.
-    /// </summary>
-    private (Dictionary<IPlace, object> afterRemoval, List<(IPlaceInternal place, object tokens)> produced)?
-        TryComputeStep(IReadOnlyList<BindingSnapshot> step, bool produce)
+    /// <summary>Checks that <paramref name="step"/> is a non-empty multiset of binding elements of this model.</summary>
+    private IReadOnlyList<BindingSnapshot> Owned(IReadOnlyList<BindingSnapshot> step)
     {
         if (step.Count == 0)
             throw new ArgumentException("A step is a non-empty multiset of binding elements.", nameof(step));
-
-        var remaining = new Dictionary<IPlace, object>(ReferenceEqualityComparer.Instance);
-        var produced  = new List<(IPlaceInternal, object)>();
-
         foreach (var be in step)
-        {
             if (!_transitions.Contains(be.Transition))
                 throw new ArgumentException(
                     $"Binding element of transition '{be.Transition.Name}' does not belong to model '{Name}'.", nameof(step));
-
-            be.ApplyBindings();
-            try
-            {
-                if (!be.Transition.EvaluateGuard()) return null;
-                var after = be.Transition.TryConsumeAll(remaining);
-                if (after is null) return null;
-                remaining = after;
-                if (produce) produced.AddRange(be.Transition.Produce());
-            }
-            finally
-            {
-                be.ClearBindings();
-            }
-        }
-        return (remaining, produced);
+        return step;
     }
 
     // ── State management ──────────────────────────────────────────────────────
 
-    /// <summary>Resets all places to their initial markings.</summary>
-    public void Reset()
+    /// <summary>Resets the model to its initial state <c>M₀</c> (Definition 4.3 (2)).</summary>
+    public virtual void Reset()
     {
         foreach (var p in _places) p.Reset();
     }
 
     /// <summary>Returns an immutable snapshot of the current state.</summary>
-    public CpnState GetState()
+    public virtual CpnState GetState()
     {
         var markings = new Dictionary<IPlace, object>(ReferenceEqualityComparer.Instance);
         foreach (var p in _places)
@@ -257,7 +253,7 @@ public abstract class CpnModel
     }
 
     /// <summary>Restores a previously captured state.</summary>
-    public void SetState(CpnState state)
+    public virtual void SetState(CpnState state)
     {
         foreach (var p in _places)
             if (state.Markings.TryGetValue(p, out var m))
@@ -268,6 +264,8 @@ public abstract class CpnModel
     /// Attempts to migrate the marking from <paramref name="source"/> into this model.
     /// For each place in this model a matching place in <paramref name="source"/> is looked
     /// up by name.  If found and the token types are identical the marking is copied.
+    /// Between two timed models the global clock is carried over as well, so migrated tokens
+    /// keep their meaning relative to the clock.
     /// </summary>
     /// <returns>
     /// A tuple of (restored, skipped) counts, where <c>restored</c> is the number of
@@ -288,6 +286,8 @@ public abstract class CpnModel
             try { ((IPlaceInternal)place).SetMarkingObject(s.Marking); restored++; }
             catch { skipped++; }
         }
+        if (this is TimedCpnModel timed && source is TimedCpnModel timedSource)
+            timed.SetClock(timedSource.GlobalClock);
         return (restored, skipped);
     }
 }

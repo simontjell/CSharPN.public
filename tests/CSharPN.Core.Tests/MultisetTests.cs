@@ -161,7 +161,16 @@ public class MultisetTests
     [Fact]
     public void Empty_equals_empty()
     {
-        (Multiset<string>.Empty == Multiset<string>.Empty).Should().BeTrue();
+        (Multiset.Of<string>() == Multiset<string>.Empty).Should().BeTrue();
+    }
+
+    [Fact]
+    public void Equality_operators_accept_null()
+    {
+        Multiset<int>? none = null;
+        (none == Multiset<int>.Empty).Should().BeFalse();
+        (Multiset<int>.Empty != none).Should().BeTrue();
+        (none == null).Should().BeTrue();
     }
 
     // ── Enumeration ───────────────────────────────────────────────────────────

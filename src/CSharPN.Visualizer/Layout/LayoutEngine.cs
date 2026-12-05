@@ -10,12 +10,34 @@ public sealed record LayoutNode(string Id, string Label, bool IsPlace, double X,
 /// <summary>
 /// Arc between two nodes. When <see cref="Waypoints"/> is non-empty the arc should be
 /// drawn as a polyline through those waypoints (bends of long arcs routed around
-/// intermediate layers, and the two offset lines of a place/transition double arc).
+/// intermediate layers, and the offset lines of arcs that share their two end nodes).
 /// </summary>
+/// <param name="Index">
+/// Ordinal of the arc among the arcs with the same <paramref name="FromId"/> and
+/// <paramref name="ToId"/>, in model order. A transition may have several arcs to or from the
+/// same place (<c>.Input(Forks, f1).Input(Forks, f2)</c>); each is an arc of its own.
+/// </param>
+/// <param name="Lane">
+/// Sideways offset of the arc from the centre line between its two nodes, to the arc's own
+/// left when positive, so that arcs sharing both end nodes are drawn side by side. 0 for an
+/// arc that is alone between its nodes.
+/// </param>
 public sealed record LayoutArc(
     string FromId,
     string ToId,
-    IReadOnlyList<(double X, double Y)> Waypoints);
+    IReadOnlyList<(double X, double Y)> Waypoints,
+    int Index = 0,
+    double Lane = 0)
+{
+    /// <summary>
+    /// Identity of the arc on its page: <c>from|to</c>, with <c>|index</c> appended for the
+    /// second and later of several parallel arcs. Used for DOM lookup and in the layout file.
+    /// </summary>
+    public string Key => MakeKey(FromId, ToId, Index);
+
+    public static string MakeKey(string fromId, string toId, int index)
+        => index == 0 ? $"{fromId}|{toId}" : $"{fromId}|{toId}|{index}";
+}
 
 public sealed record LayoutResult(
     IReadOnlyList<LayoutNode> Nodes,
@@ -39,7 +61,10 @@ public sealed record LayoutOptions
     public double ComponentGap { get; init; } = 90;
     /// <summary>Canvas padding around the drawing.</summary>
     public double Padding { get; init; } = 70;
-    /// <summary>Perpendicular offset of each line of a place/transition double arc.</summary>
+    /// <summary>
+    /// Perpendicular offset of each line of a place/transition double arc; arcs that share
+    /// both end nodes are drawn twice this distance apart.
+    /// </summary>
     public double DoubleArcOffset { get; init; } = 12;
 
     public static LayoutOptions Default { get; } = new();
@@ -68,8 +93,8 @@ public sealed record LayoutOptions
 ///   corrections of Brandes, Walter &amp; Zink (2020) (<see cref="BrandesKoepf"/>): long arcs
 ///   are straight, nodes are centred over their neighbours, node sizes are respected.</description></item>
 ///   <item><description><b>Arc routing</b> — long arcs bend at the dummy nodes of their
-///   intermediate layers; the two lines of a place/transition double arc are offset to
-///   opposite sides.</description></item>
+///   intermediate layers; arcs that share both end nodes (a place/transition double arc,
+///   parallel arcs) are offset sideways into lanes of their own.</description></item>
 /// </list>
 /// Connected components are laid out independently and stacked vertically. The result is
 /// deterministic: all ties are resolved by declaration order in the model.
@@ -118,7 +143,7 @@ public static class LayoutEngine
                 var e = av.Direction == ArcDirection.Input
                     ? (av.Place.Name, t.Name)
                     : (t.Name, av.Place.Name);
-                if (!edges.Contains(e)) edges.Add(e);
+                edges.Add(e);   // parallel arcs are kept: each is drawn
             }
 
         // The behaviour starts where the tokens are: initially marked places lead the flow.
@@ -165,13 +190,15 @@ public static class LayoutEngine
         foreach (var n in nodes) byId.TryAdd(n.Id!, n);
 
         var edges = new List<LEdge>();
-        var seen  = new HashSet<(string, string)>();
+        var parallel = new Dictionary<(string, string), int>();   // arcs seen so far per (from, to)
         foreach (var (from, to) in rawEdges)
         {
             if (!byId.TryGetValue(from, out var f) || !byId.TryGetValue(to, out var t)) continue;
-            if (from == to || !seen.Add((from, to))) continue;
+            if (from == to) continue;
+            int arcIndex = parallel.GetValueOrDefault((from, to));
+            parallel[(from, to)] = arcIndex + 1;
             var e = new LEdge { From = f, To = t, Order = edges.Count };
-            e.Arcs.Add(new ArcRef(from, to, OppositeToEdge: false));
+            e.Arcs.Add(new ArcRef(from, to, OppositeToEdge: false, arcIndex));
             edges.Add(e);
         }
 
@@ -239,15 +266,16 @@ public static class LayoutEngine
             }
             polyline.Add(positions[e.To]);
 
-            foreach (var arc in e.Arcs)
+            var lanes = Lanes(e.Arcs, options.DoubleArcOffset);
+            for (int i = 0; i < e.Arcs.Count; i++)
             {
-                List<(double X, double Y)> pts;
-                if (e.Bidirectional)
-                    pts = OffsetPolyline(polyline, arc.OppositeToEdge ? -options.DoubleArcOffset : options.DoubleArcOffset);
-                else
-                    pts = SimplifyInterior(polyline);
+                var arc = e.Arcs[i];
+                // The polyline runs in edge direction; an arc against it has its left on the other side.
+                var pts = lanes[i] == 0
+                    ? SimplifyInterior(polyline)
+                    : OffsetPolyline(polyline, arc.OppositeToEdge ? -lanes[i] : lanes[i]);
                 if (arc.OppositeToEdge) pts.Reverse();
-                layoutArcs.Add(new LayoutArc(arc.FromId, arc.ToId, pts));
+                layoutArcs.Add(new LayoutArc(arc.FromId, arc.ToId, pts, arc.Index, lanes[i]));
             }
         }
 
@@ -265,7 +293,8 @@ public static class LayoutEngine
             : nodes.Where(n => preferredSources.Contains(n.Id!)).OrderBy(n => n.Order);
         CycleRemoval.Run(nodes, edges, sources);
 
-        // Merge parallel edges (in particular place/transition double arcs) into one edge.
+        // Merge the edges between the same two nodes (parallel arcs and place/transition
+        // double arcs) into one edge that carries all their arcs.
         var merged = new List<LEdge>();
         var byPair = new Dictionary<(LNode, LNode), LEdge>();
         foreach (var e in edges)
@@ -378,6 +407,28 @@ public static class LayoutEngine
     }
 
     // ── Arc routing helpers ───────────────────────────────────────────────────
+
+    /// <summary>
+    /// The <see cref="LayoutArc.Lane"/> of each of the arcs that share one edge: the arcs are
+    /// spread evenly over lanes <c>2 × offset</c> apart, centred on the edge. Arcs against the
+    /// direction of the first arc take the lanes on its right, so the two arcs of a double arc
+    /// each lie <paramref name="offset"/> to their own left, as traffic keeping to one side.
+    /// </summary>
+    private static double[] Lanes(IReadOnlyList<ArcRef> arcs, double offset)
+    {
+        var lanes = new double[arcs.Count];
+        if (arcs.Count < 2) return lanes;
+        bool reference = arcs[0].OppositeToEdge;
+        var order = Enumerable.Range(0, arcs.Count)
+            .OrderBy(i => arcs[i].OppositeToEdge == reference ? 1 : 0)   // stable: model order within a direction
+            .ToList();
+        for (int pos = 0; pos < order.Count; pos++)
+        {
+            double lane = (pos - (arcs.Count - 1) / 2.0) * 2 * offset;   // in the first arc's frame
+            lanes[order[pos]] = arcs[order[pos]].OppositeToEdge == reference ? lane : -lane;
+        }
+        return lanes;
+    }
 
     /// <summary>Interior points of a polyline with collinear bends removed (endpoints are node centres).</summary>
     private static List<(double X, double Y)> SimplifyInterior(List<(double X, double Y)> polyline)

@@ -8,10 +8,10 @@ public sealed record TimedSimulationOptions
     /// <summary>Maximum number of transition firings (default 10 000).</summary>
     public int MaxSteps { get; init; } = 10_000;
 
-    /// <summary>Stop when the global clock reaches or exceeds this value (null = unlimited).</summary>
+    /// <summary>No binding element occurs at or after this model time (null = unlimited).</summary>
     public CpnTime? MaxTime { get; init; }
 
-    /// <summary>Source of randomness. Null = new <see cref="Random"/>() per run.</summary>
+    /// <summary>Source of randomness. Null = the simulator's own.</summary>
     public Random? Random { get; init; }
 
     /// <summary>Optional logger called at each step and on every clock advancement.</summary>
@@ -28,129 +28,89 @@ public sealed record TimedSimulationResult(
 // ── TimedCpnSimulator ─────────────────────────────────────────────────────────
 
 /// <summary>
-/// Simulator for <see cref="TimedCpnModel"/> instances. Extends the behaviour of
-/// <see cref="CpnSimulator"/> with automatic global-clock advancement:
-/// when no transition is immediately enabled, the clock jumps to the earliest
-/// future token timestamp and the enabled check is retried.
-/// The simulation terminates when either MaxSteps or MaxTime is reached,
-/// or when no future tokens exist (true deadlock in time).
+/// <see cref="CpnSimulator"/> for a <see cref="TimedCpnModel"/>, with what only makes sense
+/// when there is a clock: a time limit for a run, the final model time in the result, and
+/// resetting the clock. The execution itself — including advancing the clock — is
+/// <see cref="CpnSimulator"/>'s.
 /// </summary>
 public sealed class TimedCpnSimulator
 {
     private readonly TimedCpnModel _model;
     private readonly CpnSimulator  _inner;
 
-    public TimedCpnSimulator(TimedCpnModel model)
+    /// <param name="model">The model to execute.</param>
+    /// <param name="random">Source of randomness; pass a seeded instance for reproducible runs.</param>
+    public TimedCpnSimulator(TimedCpnModel model, Random? random = null)
     {
         _model = model;
-        _inner = new CpnSimulator(model);
+        _inner = new CpnSimulator(model, random);
     }
 
     /// <summary>The current global simulation clock.</summary>
     public CpnTime GlobalClock => _model.GlobalClock;
 
-    /// <summary>Raised after each transition firing (proxied from inner simulator).</summary>
+    /// <summary>Raised after each transition firing.</summary>
     public event EventHandler<TransitionFiredEventArgs>? TransitionFired
     {
         add    => _inner.TransitionFired += value;
         remove => _inner.TransitionFired -= value;
     }
 
-    /// <summary>
-    /// Returns all currently enabled (transition, binding) pairs at the current clock.
-    /// </summary>
+    /// <summary>Raised when a dead marking is reached.</summary>
+    public event EventHandler? DeadlockReached
+    {
+        add    => _inner.DeadlockReached += value;
+        remove => _inner.DeadlockReached -= value;
+    }
+
+    /// <inheritdoc cref="CpnSimulator.GetEnabled"/>
     public IReadOnlyList<(Transition Transition, BindingSnapshot Binding)> GetEnabled()
         => _inner.GetEnabled();
 
-    /// <summary>
-    /// Advances the clock until at least one transition is enabled or no
-    /// future tokens remain.  Returns <c>true</c> if the clock was advanced.
-    /// </summary>
-    public bool AdvanceClock()
-    {
-        bool advanced = false;
-        while (_inner.GetEnabled().Count == 0)
-        {
-            var next = _model.GetNextReadyTime(_model.GlobalClock);
-            if (next == null) break;
-            _model.SetClock(next.Value);
-            advanced = true;
-        }
-        return advanced;
-    }
+    /// <inheritdoc cref="CpnSimulator.AdvanceClock"/>
+    public bool AdvanceClock() => _inner.AdvanceClock();
+
+    /// <inheritdoc cref="CpnSimulator.Step()"/>
+    public bool Step() => _inner.Step();
 
     /// <summary>
-    /// Fires a random enabled transition, advancing the clock first if no transition is
-    /// currently enabled but future-timestamped tokens exist.
-    /// Returns <c>false</c> only when there is a true deadlock (no tokens anywhere).
-    /// </summary>
-    public bool Step()
-    {
-        while (true)
-        {
-            var enabled = _inner.GetEnabled();
-            if (enabled.Count > 0)
-            {
-                var (t, b) = enabled[Random.Shared.Next(enabled.Count)];
-                _inner.Step(t, b);
-                return true;
-            }
-            var next = _model.GetNextReadyTime(_model.GlobalClock);
-            if (next == null) return false;
-            _model.SetClock(next.Value);
-        }
-    }
-
-    /// <summary>
-    /// Fires the given (transition, binding) pair directly.
-    /// Call <see cref="AdvanceClock"/> first if the binding requires a future clock.
+    /// Lets the given binding element occur at the current model time.
+    /// Call <see cref="AdvanceClock"/> first if it only becomes enabled later.
     /// </summary>
     public void Step(Transition t, BindingSnapshot b) => _inner.Step(t, b);
 
-    /// <summary>Resets the global clock to time zero.</summary>
-    public void ResetClock() => _model.SetClock(CpnTime.Zero);
+    /// <summary>Resets the global clock to time zero (<see cref="CpnModel.Reset"/> does so too).</summary>
+    public void ResetClock()
+    {
+        lock (_model.SyncRoot) _model.SetClock(CpnTime.Zero);
+    }
 
     /// <summary>
     /// Runs the simulation until <see cref="TimedSimulationOptions.MaxSteps"/>,
-    /// <see cref="TimedSimulationOptions.MaxTime"/>, or true deadlock.
+    /// <see cref="TimedSimulationOptions.MaxTime"/>, or a dead marking. With a time limit, no
+    /// binding element occurs at or after <c>MaxTime</c>, and the clock is not advanced to a
+    /// time at which nothing was allowed to occur: <c>FinalTime</c> is the time of the last
+    /// occurrence.
     /// </summary>
     public TimedSimulationResult Run(TimedSimulationOptions? options = null)
     {
         options ??= new TimedSimulationOptions();
-        var rng   = options.Random ?? new Random();
-        var steps = 0;
 
-        while (steps < options.MaxSteps)
+        // "At or after MaxTime" is "later than MaxTime − 1" in integer time.
+        CpnTime? limit = options.MaxTime is { } max ? max + (-1) : null;
+        if (limit is not null && _model.GlobalClock > limit.Value)
+            return Result(0, CpnSimulator.StepOutcome.BeyondLimit);
+
+        var (steps, outcome) = _inner.Run(options.MaxSteps, options.Random, limit, options.Logger);
+        return Result(steps, outcome);
+
+        TimedSimulationResult Result(int steps, CpnSimulator.StepOutcome outcome) => outcome switch
         {
-            // Check time limit
-            if (options.MaxTime.HasValue && _model.GlobalClock >= options.MaxTime.Value)
-                return new TimedSimulationResult(steps, false, _model.GlobalClock,
-                    $"MaxTime ({options.MaxTime.Value}) reached.");
-
-            var enabled = _inner.GetEnabled();
-
-            if (enabled.Count > 0)
-            {
-                var (t, b) = enabled[rng.Next(enabled.Count)];
-                options.Logger?.Invoke(
-                    $"  t={_model.GlobalClock.Value,5} step {steps + 1,4}: {t.Name} [{b}]");
-                _inner.Step(t, b);
-                steps++;
-                continue;
-            }
-
-            // No enabled transitions — try to advance the clock.
-            var nextTime = _model.GetNextReadyTime(_model.GlobalClock);
-            if (nextTime == null)
-                return new TimedSimulationResult(steps, true, _model.GlobalClock,
-                    "Deadlock – no future tokens.");
-
-            options.Logger?.Invoke(
-                $"  [Clock: {_model.GlobalClock} → {nextTime.Value}]");
-            _model.SetClock(nextTime.Value);
-        }
-
-        return new TimedSimulationResult(steps, false, _model.GlobalClock,
-            $"MaxSteps ({options.MaxSteps}) reached.");
+            CpnSimulator.StepOutcome.Dead
+                => new(steps, true, _model.GlobalClock, "Deadlock – no future tokens."),
+            CpnSimulator.StepOutcome.BeyondLimit
+                => new(steps, false, _model.GlobalClock, $"MaxTime ({options.MaxTime}) reached."),
+            _   => new(steps, false, _model.GlobalClock, $"MaxSteps ({options.MaxSteps}) reached."),
+        };
     }
 }

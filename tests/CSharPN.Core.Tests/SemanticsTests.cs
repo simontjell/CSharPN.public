@@ -614,6 +614,50 @@ public class CPN_Tools_binding_rules
     }
 
     [Fact]
+    public void Variable_of_an_input_arc_expression_that_no_arc_binds_is_rejected_when_the_model_is_built()
+    {
+        // Var(t) includes the variables of input arc expressions. `y + 1` cannot bind y, and int is
+        // not a small colour set: CPN Tools' "variable cannot be bound" — at build time, not first
+        // when the place happens to hold a token.
+        var act = () => new UnboundInputExprNet();
+        act.Should().Throw<InvalidOperationException>().WithMessage("*Transition 'T'*'y'*cannot be bound*");
+    }
+
+    [Fact]
+    public void Free_variable_of_an_input_arc_expression_ranges_over_its_colour_set()
+    {
+        var net = new FreeInputExprNet();
+        net.T.FreeVariableNames.Should().BeEquivalentTo(["c"]);
+        net.T.GetEnabledBindings().Select(b => (Coin)b.Values["c"]).Should().BeEquivalentTo([Coin.Tails]);
+    }
+
+    [Fact]
+    public void A_colour_set_needs_value_equality()
+    {
+        // An enumeration colour set (colset COIN = with Heads | Tails) is fine; a class that
+        // compares by reference is not, because equal tokens would be different colours.
+        new FreeInputExprNet().T.Should().NotBeNull();
+        var act = () => new Place<ReferenceColour>("P");
+        act.Should().Throw<InvalidOperationException>().WithMessage("*ReferenceColour cannot be a colour set*");
+    }
+
+    private sealed class ReferenceColour;
+
+    [Fact]
+    public void A_colour_set_is_a_set_so_a_repeated_domain_value_gives_one_binding()
+    {
+        var net = new RepeatedDomainNet();
+        net.T.GetEnabledBindings().Select(b => (int)b.Values["n"]).Should().Equal(1, 2);
+    }
+
+    [Fact]
+    public void A_transition_has_one_guard()
+    {
+        var act = () => new TwoGuardsNet();
+        act.Should().Throw<InvalidOperationException>().WithMessage("*'T' already has a guard*");
+    }
+
+    [Fact]
     public void Declaring_a_variable_with_Free_makes_it_part_of_Var_t()
     {
         var net = new DeclaredFuncNet();
@@ -646,6 +690,48 @@ public class CPN_Tools_binding_rules
     }
 
     public enum Coin { Heads, Tails }
+
+    private sealed class UnboundInputExprNet : CpnModel
+    {
+        public UnboundInputExprNet()
+        {
+            var P = AddPlace("P", Multiset.Of(1));
+            var y = new Var<int>("y");
+            AddTransition("T").Input(P, () => y.Val + 1).Build();
+        }
+    }
+
+    private sealed class FreeInputExprNet : CpnModel
+    {
+        public readonly Transition T;
+        public FreeInputExprNet()
+        {
+            var P = AddPlace("P", Multiset.Of(Coin.Tails));
+            var c = new Var<Coin>("c");
+            T = AddTransition("T").Input(P, () => c.Val).Build();
+        }
+    }
+
+    private sealed class RepeatedDomainNet : CpnModel
+    {
+        public readonly Transition T;
+        public RepeatedDomainNet()
+        {
+            var Out = AddPlace<int>("Out");
+            var n = new Var<int>("n", [1, 1, 2]);
+            T = AddTransition("T").Output(Out, n).Build();
+        }
+    }
+
+    private sealed class TwoGuardsNet : CpnModel
+    {
+        public TwoGuardsNet()
+        {
+            var P = AddPlace("P", Multiset.Of(1, 2, 3));
+            var x = new Var<int>("x");
+            AddTransition("T").Input(P, x).Guard(() => x.Val > 0).Guard(() => x.Val > 2).Build();
+        }
+    }
 
     private sealed class UnifyNet : CpnModel
     {
@@ -914,14 +1000,144 @@ public class Chapter_10_Timed_CPN
     }
 
     [Fact]
-    public void Untimed_arcs_on_a_timed_place_also_respect_readiness()
+    public void Arc_inscriptions_on_a_timed_place_denote_colours_so_time_stamps_cannot_be_bound_or_demanded()
     {
-        // A CPN Tools user cannot bypass time by binding the whole timed token.
-        var net = new WholeTokenNet(Timed<int>.At(1, 0), Timed<int>.At(2, 7));
-        net.T.GetEnabledBindings().Select(b => ((Timed<int>)b.Values["t"]).Value).Should().BeEquivalentTo([1]);
-        net.U.GetEnabledBindings().Should().BeEmpty();      // demands 2@7 which is not ready
-        net.SetClockForTest(new CpnTime(7));
-        net.U.GetEnabledBindings().Should().ContainSingle();
+        // A variable or expression over Timed<T> would make a binding depend on a time stamp, and
+        // enabling depend on the order of the arcs (the "oldest ready token" taken by one arc
+        // may be the very token another arc names). The generic arcs are rejected on timed places.
+        var bind    = () => new WholeTokenNet((b, p) => b.Input(p, new Var<Timed<int>>("t")));
+        var demand  = () => new WholeTokenNet((b, p) => b.Input(p, () => Timed<int>.At(2, 7)));
+        var produce = () => new WholeTokenNet((b, p) => b.Output(p, () => Timed<int>.At(2, 7)));
+
+        bind   .Should().Throw<InvalidOperationException>().WithMessage("*\"P\" is a timed place*TimedInput*");
+        demand .Should().Throw<InvalidOperationException>().WithMessage("*\"P\" is a timed place*TimedInput*");
+        produce.Should().Throw<InvalidOperationException>().WithMessage("*\"P\" is a timed place*TimedOutput*");
+    }
+
+    [Fact]
+    public void An_expression_arc_on_a_timed_place_demands_ready_tokens_by_colour()
+    {
+        // 2`x ++ 1`(x+1) on a timed place: three ready tokens, whatever their time stamps.
+        var net = new TimedExprNet(Timed<int>.At(1, 0), Timed<int>.At(1, 4), Timed<int>.At(2, 2), Timed<int>.At(2, 9));
+        net.T.GetEnabledBindings().Should().BeEmpty();              // 1@4 is not ready at time 0
+        net.SetClockForTest(new CpnTime(4));
+
+        var b = net.T.GetEnabledBindings().Single();
+        b.Values["x"].Should().Be(1);
+        net.T.Fire(b);
+
+        net.P.Marking.ShouldBe(Multiset.Of(Timed<int>.At(2, 9)));
+        net.T.GetArcViews().Select(a => a.Inscription).Should().Contain("2`x++1`(x + 1)");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Enabling_on_a_timed_place_does_not_depend_on_the_order_of_arcs_or_of_binding_elements(bool patternFirst)
+    {
+        var net = new TimedOrderNet(patternFirst);
+        net.SetClockForTest(new CpnTime(5));
+
+        var t = net.T.GetEnabledBindings();
+        t.Select(b => (int)b.Values["x"]).Should().BeEquivalentTo([1]);
+
+        // Two ready tokens of colour 1: T (which takes both) conflicts with U, in either order.
+        var u = net.U.GetEnabledBindings().Single();
+        net.IsEnabled(t[0], u).Should().BeFalse();
+        net.IsEnabled(u, t[0]).Should().BeFalse();
+        net.IsEnabled(u, u).Should().BeTrue();
+    }
+
+    [Fact]
+    public void A_multiset_output_on_a_timed_place_stamps_every_token()
+    {
+        var net = new TimedMultisetOutputNet();
+        net.SetClockForTest(new CpnTime(3));
+        net.T.Fire(net.T.GetEnabledBindings().Single());
+        net.Q.Marking.ShouldBe(Multiset.Of(Timed<int>.At(7, 3 + 2 + 10), Timed<int>.At(7, 3 + 2 + 10), Timed<int>.At(8, 3 + 2 + 10)));
+        net.T.GetArcViews().Select(a => a.Inscription).Should().Contain("2`x++1`(x + 1)@+10");
+    }
+
+    [Fact]
+    public void The_transition_delay_is_evaluated_once_per_occurrence()
+    {
+        var net = new CountingDelayNet();
+        net.T.Fire(net.T.GetEnabledBindings().Single());
+        net.A.Marking.Single().ReadyAt.Should().Be(net.B.Marking.Single().ReadyAt);
+    }
+
+    [Fact]
+    public void The_initial_state_of_a_timed_model_has_clock_zero()
+    {
+        // M₀ of a timed CPN is the initial marking at time 0, so Reset restores the clock too.
+        var net = new ReadyNet(Timed<int>.At(1, 10));
+        var sim = new TimedCpnSimulator(net);
+        var m0  = net.GetState();
+        sim.Step().Should().BeTrue();
+        sim.GlobalClock.Should().Be(new CpnTime(10));
+
+        net.Reset();
+
+        net.GlobalClock.Should().Be(CpnTime.Zero);
+        net.T.GetEnabledBindings().Should().BeEmpty();      // the token is not ready at time 0 again
+        net.GetState().Should().Be(m0);
+    }
+
+    [Fact]
+    public void The_state_of_a_timed_model_includes_the_clock()
+    {
+        var net = new ReadyNet(Timed<int>.At(1, 10));
+        var atZero = net.GetState();
+        net.SetClockForTest(new CpnTime(10));
+        var atTen = net.GetState();
+
+        atTen.Should().NotBe(atZero);
+        atTen.Clock.Should().Be(new CpnTime(10));
+
+        net.SetState(atZero);
+        net.GlobalClock.Should().Be(CpnTime.Zero);
+    }
+
+    [Fact]
+    public void Every_place_with_timed_tokens_takes_part_in_advancing_the_clock()
+    {
+        // A place of Timed<T> is a timed place however it was declared.
+        var net = new PlainlyDeclaredTimedNet();
+        new TimedCpnSimulator(net).Step().Should().BeTrue();
+        net.GlobalClock.Should().Be(new CpnTime(10));
+    }
+
+    [Fact]
+    public void The_plain_simulator_advances_the_clock_of_a_timed_model_too()
+    {
+        // Time belongs to the model: there is one execution rule, whichever simulator drives it.
+        var net = new ReadyNet(Timed<int>.At(1, 10));
+        new CpnSimulator(net).Step().Should().BeTrue();
+        net.GlobalClock.Should().Be(new CpnTime(10));
+    }
+
+    [Fact]
+    public void The_clock_is_left_alone_when_nothing_will_ever_be_enabled()
+    {
+        // A token becomes ready at 10, but T needs two of them: dead, and no time passes.
+        var net = new CountReadyNet(Timed<int>.At(5, 10));
+        var sim = new TimedCpnSimulator(net);
+        sim.AdvanceClock().Should().BeFalse();
+        sim.Step().Should().BeFalse();
+        sim.GlobalClock.Should().Be(CpnTime.Zero);
+    }
+
+    [Fact]
+    public void A_run_with_a_time_limit_lets_nothing_occur_at_or_after_the_limit_and_does_not_advance_the_clock_past_it()
+    {
+        // Loop: a token returns 10 time units after it is taken. Occurrences at 10, 20, 30, …
+        var net = new TimedLoopNet();
+        var result = new TimedCpnSimulator(net).Run(new TimedSimulationOptions { MaxTime = new CpnTime(30) });
+
+        result.Steps.Should().Be(2);                          // at 10 and at 20; not at 30
+        result.IsDeadlock.Should().BeFalse();
+        result.FinalTime.Should().Be(new CpnTime(20));
+        net.GlobalClock.Should().Be(new CpnTime(20));
     }
 
     [Fact]
@@ -972,13 +1188,96 @@ public class Chapter_10_Timed_CPN
 
     private sealed class WholeTokenNet : TestTimedModel
     {
-        public readonly Transition T, U;
-        public WholeTokenNet(params Timed<int>[] tokens)
+        public WholeTokenNet(Action<TransitionBuilder, Place<Timed<int>>> arc)
         {
-            var P = AddTimedPlace("P", Multiset.Of(tokens));
-            var t = new Var<Timed<int>>("t");
-            T = AddTransition("T").Input(P, t).Build();
-            U = AddTransition("U").Input(P, () => Timed<int>.At(2, 7)).Build();
+            var p = AddTimedPlace("P", Multiset.Of(Timed<int>.At(1, 0)));
+            arc(AddTransition("T"), p);
+        }
+    }
+
+    private sealed class TimedExprNet : TestTimedModel
+    {
+        public readonly Place<Timed<int>> P;
+        public readonly Transition T;
+        public TimedExprNet(params Timed<int>[] tokens)
+        {
+            P = AddTimedPlace("P", Multiset.Of(tokens));
+            var Q = AddPlace("Q", Multiset.Of(1));
+            var x = new Var<int>("x");
+            T = AddTransition("T")
+                .Input(Q, x)
+                .TimedInput(P, () => Multiset.Of(x.Val, x.Val, x.Val + 1))
+                .Build();
+        }
+    }
+
+    private sealed class TimedOrderNet : TestTimedModel
+    {
+        public readonly Transition T, U;
+        public TimedOrderNet(bool patternFirst)
+        {
+            var P = AddTimedPlace("P", Multiset.Of(Timed<int>.At(1, 1), Timed<int>.At(1, 2), Timed<int>.At(2, 9)));
+            var x = new Var<int>("x");
+            var b = AddTransition("T");
+            if (patternFirst) b.TimedInput(P, x).TimedInput(P, () => 1);
+            else              b.TimedInput(P, () => 1).TimedInput(P, x);
+            T = b.Build();
+            U = AddTransition("U").TimedInput(P, () => 1).Build();
+        }
+    }
+
+    private sealed class TimedMultisetOutputNet : TestTimedModel
+    {
+        public readonly Place<Timed<int>> Q;
+        public readonly Transition T;
+        public TimedMultisetOutputNet()
+        {
+            var P = AddPlace("P", Multiset.Of(7));
+            Q = AddTimedPlace<int>("Q");
+            var x = new Var<int>("x");
+            T = AddTransition("T")
+                .Input(P, x)
+                .Delay(2)
+                .TimedOutput(Q, () => Multiset.Of(x.Val, x.Val, x.Val + 1), 10)
+                .Build();
+        }
+    }
+
+    private sealed class CountingDelayNet : TestTimedModel
+    {
+        private static int _calls;
+        private static int NextDelay() => ++_calls;
+
+        public readonly Place<Timed<int>> A, B;
+        public readonly Transition T;
+        public CountingDelayNet()
+        {
+            var P = AddPlace("P", Multiset.Of(1));
+            A = AddTimedPlace<int>("A");
+            B = AddTimedPlace<int>("B");
+            var x = new Var<int>("x");
+            T = AddTransition("T").Input(P, x).Delay(() => NextDelay())
+                .TimedOutput(A, () => x.Val).TimedOutput(B, () => x.Val).Build();
+        }
+    }
+
+    private sealed class PlainlyDeclaredTimedNet : TestTimedModel
+    {
+        public PlainlyDeclaredTimedNet()
+        {
+            var P = AddPlace("P", Multiset.Of(Timed<int>.At(1, 10)));   // not AddTimedPlace
+            var x = new Var<int>("x");
+            AddTransition("T").TimedInput(P, x).Build();
+        }
+    }
+
+    private sealed class TimedLoopNet : TestTimedModel
+    {
+        public TimedLoopNet()
+        {
+            var P = AddTimedPlace("P", Multiset.Of(Timed<int>.At(1, 10)));
+            var x = new Var<int>("x");
+            AddTransition("T").TimedInput(P, x).TimedOutput(P, () => x.Val, 10).Build();
         }
     }
 

@@ -77,7 +77,6 @@ static void RunHierarchicalManufacturing()
     var result = sim.Run(new SimulationOptions
     {
         MaxSteps      = 200,
-        StopOnDeadlock = true,
         Random        = new Random(99)
     });
 

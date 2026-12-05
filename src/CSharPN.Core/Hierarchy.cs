@@ -41,29 +41,27 @@ public abstract class CpnPage : CpnModel
 {
     private readonly Dictionary<IPlace, PortType> _portPlaces = new(ReferenceEqualityComparer.Instance);
 
-    private Func<CpnTime>? _parentClock;
-    private readonly List<Func<CpnTime, CpnTime?>> _timedPlaceInspectors = [];
+    private TimedCpnModel? _parent;
 
     protected CpnPage(string name) : base(name) { }
 
-    /// <summary>Called by <see cref="HierarchicalCpnModel.AddSubPage"/> to inject the parent's clock.</summary>
-    internal void SetClock(Func<CpnTime> getClock) => _parentClock = getClock;
+    /// <summary>Called by <see cref="HierarchicalCpnModel.AddSubPage"/>: the page shares its parent's global clock.</summary>
+    internal void AttachTo(TimedCpnModel parent) => _parent = parent;
 
-    /// <summary>Timed-place inspectors registered by this page, consumed by the parent model.</summary>
-    internal IReadOnlyList<Func<CpnTime, CpnTime?>> TimedPlaceInspectors => _timedPlaceInspectors;
+    internal override CpnTime Clock => _parent?.Clock ?? CpnTime.Zero;
 
     // ── Port declarations (CPN Tools style) ──────────────────────────────────
 
     /// <summary>Declares an <b>input</b> port — tokens flow into the sub-page.</summary>
-    protected Place<T> In<T>(Place<T> socket) where T : notnull, IEquatable<T>
+    protected Place<T> In<T>(Place<T> socket) where T : notnull
     { _portPlaces[socket] = PortType.In; return socket; }
 
     /// <summary>Declares an <b>output</b> port — tokens flow out of the sub-page.</summary>
-    protected Place<T> Out<T>(Place<T> socket) where T : notnull, IEquatable<T>
+    protected Place<T> Out<T>(Place<T> socket) where T : notnull
     { _portPlaces[socket] = PortType.Out; return socket; }
 
     /// <summary>Declares a <b>bidirectional</b> port — tokens flow in both directions.</summary>
-    protected Place<T> InOut<T>(Place<T> socket) where T : notnull, IEquatable<T>
+    protected Place<T> InOut<T>(Place<T> socket) where T : notnull
     { _portPlaces[socket] = PortType.InOut; return socket; }
 
     /// <summary>Returns <see langword="true"/> if <paramref name="place"/> is a declared port.</summary>
@@ -73,32 +71,15 @@ public abstract class CpnPage : CpnModel
     internal IReadOnlyList<PortInfo> GetPortInfos() =>
         _portPlaces.Select(kv => new PortInfo(kv.Key.Name, kv.Value)).ToList();
 
-    // ── Accessible building methods ───────────────────────────────────────────
+    /// <summary>The port places of this page.</summary>
+    internal IEnumerable<IPlace> PortPlaces => _portPlaces.Keys;
 
-    /// <summary>Creates and registers a local place (not a port).</summary>
-    protected new Place<T> AddPlace<T>(string name, Multiset<T>? initial = null)
-        where T : notnull, IEquatable<T>
-        => base.AddPlace(name, initial);
+    // ── Building ──────────────────────────────────────────────────────────────
 
     /// <summary>Creates and registers a local timed place.</summary>
     protected Place<Timed<T>> AddTimedPlace<T>(string name, Multiset<Timed<T>>? initial = null)
         where T : notnull
-    {
-        var place = base.AddPlace<Timed<T>>(name, initial);
-        _timedPlaceInspectors.Add(afterClock =>
-        {
-            CpnTime? min = null;
-            foreach (var token in place.Marking.DistinctItems())
-                if (token.ReadyAt > afterClock && (min == null || token.ReadyAt < min.Value))
-                    min = token.ReadyAt;
-            return min;
-        });
-        return place;
-    }
-
-    /// <summary>Starts building a local transition (clock-aware if parent is timed).</summary>
-    protected new TransitionBuilder AddTransition(string name)
-        => new(name, this, () => (_parentClock ?? (() => CpnTime.Zero))());
+        => AddPlace(name, initial);
 }
 
 // ── HierarchicalCpnModel ──────────────────────────────────────────────────────
@@ -118,7 +99,7 @@ public class HierarchicalCpnModel : TimedCpnModel
     // ── Public building interface (top-level shared places / transitions) ─────
 
     /// <summary>Creates a shared (top-level) place that sub-pages may use as port places.</summary>
-    public new Place<T> AddPlace<T>(string name, Multiset<T>? initial = null) where T : notnull, IEquatable<T>
+    public new Place<T> AddPlace<T>(string name, Multiset<T>? initial = null) where T : notnull
         => base.AddPlace(name, initial);
 
     /// <summary>Starts building a top-level transition.</summary>
@@ -127,24 +108,30 @@ public class HierarchicalCpnModel : TimedCpnModel
     // ── Sub-page registration ─────────────────────────────────────────────────
 
     /// <summary>
-    /// Merges <paramref name="page"/> into this model, linking it to a named
-    /// substitution transition.
+    /// Merges <paramref name="page"/> into this model, linking it to a named substitution
+    /// transition. The page's local places and its transitions become places and transitions
+    /// of this model; its port places are this model's socket places themselves.
     /// </summary>
     public void AddSubPage(CpnPage page, string substitutionTransitionName)
     {
-        _subPages.Add(new(page, substitutionTransitionName));
+        if (_subPages.Any(e => ReferenceEquals(e.Page, page)))
+            throw new InvalidOperationException(
+                $"Page '{page.Name}' is already part of model '{Name}'. Create one page object per instance.");
 
-        page.SetClock(() => GlobalClock);
+        foreach (var port in page.PortPlaces)
+            if (!Places.Contains(port))
+                throw new InvalidOperationException(
+                    $"Port place \"{port.Name}\" of page '{page.Name}' is not a place of model '{Name}'. " +
+                    "A port is assigned to a socket by passing the parent's place to the page.");
+
+        _subPages.Add(new(page, substitutionTransitionName));
+        page.AttachTo(this);
 
         foreach (var place in page.Places)
-            if (!page.IsPort(place))
-                InjectPlace(place);
+            InjectPlace(place);
 
         foreach (var t in page.Transitions)
             RegisterTransition(t);
-
-        foreach (var inspector in page.TimedPlaceInspectors)
-            RegisterTimedPlaceInspector(inspector);
     }
 
     /// <summary>
@@ -257,7 +244,7 @@ public class HierarchicalCpnModel : TimedCpnModel
                 var e = av.Direction == ArcDirection.Input
                     ? (av.Place.Name, t.Name)
                     : (t.Name, av.Place.Name);
-                if (!edges.Contains(e)) edges.Add(e);
+                edges.Add(e);   // parallel arcs are kept: each is drawn
             }
 
         return (nodes, edges);

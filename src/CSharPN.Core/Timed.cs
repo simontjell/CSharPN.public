@@ -34,6 +34,15 @@ public readonly struct CpnTime : IComparable<CpnTime>, IEquatable<CpnTime>
     public override string ToString()        => $"@{Value}";
 }
 
+/// <summary>
+/// Implemented by <see cref="Timed{T}"/> so that a place can tell, without knowing
+/// <c>T</c>, that its tokens carry time stamps.
+/// </summary>
+internal interface ITimedToken
+{
+    CpnTime ReadyAt { get; }
+}
+
 // ── Timed<T> ──────────────────────────────────────────────────────────────────
 
 /// <summary>
@@ -55,53 +64,58 @@ public readonly record struct Timed<T>(T Value, CpnTime ReadyAt) : ITimedToken w
     public override string ToString() => $"{Value}{ReadyAt}";
 }
 
-// ── Timed multiset helpers ────────────────────────────────────────────────────
+// ── Timed token access ────────────────────────────────────────────────────────
 
 /// <summary>
-/// Operations on timed multisets (Jensen &amp; Kristensen 2009, Section 10.3).
-/// A timed multiset is represented as a <see cref="Multiset{T}"/> of <see cref="Timed{T}"/>.
+/// Token access for a timed place (Jensen &amp; Kristensen 2009, Chapter 10). The marking is a
+/// timed multiset, represented as a <see cref="Multiset{T}"/> of <see cref="Timed{T}"/>; arc
+/// expressions and variables range over the colours <typeparamref name="T"/>. A token can be
+/// removed only when it is <em>ready</em>: its time stamp is ≤ the global clock.
 /// </summary>
-internal static class TimedMultiset
+/// <remarks>
+/// Because every demand on a timed place is a demand for colours, the enabling of a step does
+/// not depend on the order in which arcs or binding elements are considered: a step is enabled
+/// iff for every colour the place holds at least as many ready tokens as the step demands.
+/// </remarks>
+internal sealed class TimedAccess<T> : ITokenAccess<Timed<T>, T> where T : notnull
 {
+    public static readonly TimedAccess<T> Instance = new();
+
+    private static readonly EqualityComparer<T> Eq = EqualityComparer<T>.Default;
+
     /// <summary>
-    /// The distinct colours that have at least <paramref name="atLeast"/> ready tokens
-    /// (time stamp ≤ <paramref name="clock"/>) in <paramref name="marking"/>, in first-seen order.
-    /// This is the untimed projection of the ready part of the marking, which is what
-    /// a binding element is enabled against ("colour enabled and ready").
+    /// The distinct colours with at least <paramref name="atLeast"/> ready tokens, in
+    /// first-seen order: the untimed projection of the ready part of the marking, which is
+    /// what a binding element is enabled against ("colour enabled and ready").
     /// </summary>
-    public static IEnumerable<T> ReadyColours<T>(Multiset<Timed<T>> marking, CpnTime clock, int atLeast)
-        where T : notnull
+    public IEnumerable<T> Colours(Multiset<Timed<T>> marking, CpnTime clock, int atLeast)
     {
-        var counts = new Dictionary<T, int>();
+        var counts = new Dictionary<T, int>(Eq);
         var order  = new List<T>();
         foreach (var token in marking.DistinctItems())
         {
             if (token.ReadyAt > clock) continue;
-            if (!counts.ContainsKey(token.Value)) order.Add(token.Value);
-            counts[token.Value] = (counts.TryGetValue(token.Value, out var n) ? n : 0) + marking.Count(token);
+            if (!counts.TryGetValue(token.Value, out var n)) order.Add(token.Value);
+            counts[token.Value] = n + marking.Count(token);
         }
-        foreach (var colour in order)
-            if (counts[colour] >= atLeast) yield return colour;
+        return order.Where(colour => counts[colour] >= atLeast);
     }
 
     /// <summary>
-    /// Removes <paramref name="count"/> ready tokens of colour <paramref name="colour"/> from
-    /// <paramref name="marking"/>, taking the tokens with the <b>smallest time stamps first</b>
-    /// (the policy of the CPN Tools simulator). Returns <see langword="null"/> when fewer than
-    /// <paramref name="count"/> ready tokens of that colour exist.
+    /// Removes <paramref name="count"/> ready tokens of <paramref name="colour"/>, taking the
+    /// tokens with the <b>smallest time stamps first</b>. Which ready token goes does not affect
+    /// what is enabled afterwards — a ready token stays ready, the clock never runs backwards —
+    /// only the time stamps left in the marking.
     /// </summary>
-    public static Multiset<Timed<T>>? RemoveOldestReady<T>(
-        Multiset<Timed<T>> marking, T colour, int count, CpnTime clock)
-        where T : notnull
+    public Multiset<Timed<T>>? Remove(Multiset<Timed<T>> marking, T colour, int count, CpnTime clock)
     {
-        var eq = EqualityComparer<T>.Default;
-        var candidates = marking.DistinctItems()
-            .Where(tok => tok.ReadyAt <= clock && eq.Equals(tok.Value, colour))
-            .OrderBy(tok => tok.ReadyAt.Value);
+        var ready = marking.DistinctItems()
+            .Where(tok => tok.ReadyAt <= clock && Eq.Equals(tok.Value, colour))
+            .OrderBy(tok => tok.ReadyAt);
 
         var remaining = marking;
         var need      = count;
-        foreach (var tok in candidates)
+        foreach (var tok in ready)
         {
             var take = Math.Min(need, marking.Count(tok));
             remaining = remaining.Remove(tok, take);
@@ -112,172 +126,97 @@ internal static class TimedMultiset
     }
 }
 
-// ── TimedVarInputArc<T> ───────────────────────────────────────────────────────
-
-/// <summary>
-/// Pattern input arc on a timed place that binds a <see cref="Var{T}"/> to the
-/// <em>colour</em> of ready tokens. Binding elements are distinguished by colour only,
-/// never by time stamp (a binding is a function on <c>Var(t)</c>, Definition 4.3 (4));
-/// when the arc consumes, the ready tokens with the smallest time stamps are removed.
-/// </summary>
-internal sealed class TimedVarInputArc<T> : IInputArc where T : notnull
-{
-    private readonly Place<Timed<T>> _place;
-    private readonly Var<T>          _valueVar;
-    private readonly int             _count;
-    private readonly Func<CpnTime>   _getClock;
-
-    public TimedVarInputArc(Place<Timed<T>> place, Var<T> valueVar, Func<CpnTime> getClock, int count = 1)
-    {
-        if (count < 1) throw new ArgumentOutOfRangeException(nameof(count));
-        _place    = place;
-        _valueVar = valueVar;
-        _getClock = getClock;
-        _count    = count;
-    }
-
-    public IPlaceInternal Place => _place;
-    public string Inscription   => _count == 1 ? _valueVar.Name : $"{_count}`{_valueVar.Name}";
-    public IReadOnlyList<IVar> BoundVariables => [_valueVar];
-
-    public IEnumerable<(object, Action, Action)> EnumerateCandidates(object available)
-    {
-        if (_valueVar.IsBound)
-        {
-            // Unification with an earlier arc: only that colour, ownership stays there.
-            var remaining = TryConsume(available);
-            if (remaining is not null) yield return (remaining, () => { }, () => { });
-            yield break;
-        }
-
-        var marking = (Multiset<Timed<T>>)available;
-        var clock   = _getClock();
-        foreach (var colour in TimedMultiset.ReadyColours(marking, clock, _count))
-        {
-            var c = colour; // capture
-            var remaining = TimedMultiset.RemoveOldestReady(marking, c, _count, clock)!;
-            yield return (remaining, () => _valueVar.Bind(c), () => _valueVar.Unbind());
-        }
-    }
-
-    public object? TryConsume(object available)
-        => TimedMultiset.RemoveOldestReady((Multiset<Timed<T>>)available, _valueVar.Val, _count, _getClock());
-}
-
 // ── TimedOutputArc<T> ────────────────────────────────────────────────────────
 
 /// <summary>
-/// Output arc producing a <see cref="Timed{T}"/> token. Its time stamp is
-/// <c>clock + transition delay + arc delay</c> (Jensen &amp; Kristensen 2009, Section 10.1:
-/// the time stamp of a produced token is the global clock plus the time delay inscription
-/// of the transition plus the time delay inscription of the output arc, <c>e @+ d</c>).
+/// Output arc to a timed place, <c>e @+ d</c>. Every produced token gets the time stamp
+/// <c>clock + transition delay + arc delay</c> (Jensen &amp; Kristensen 2009, Section 10.1).
 /// </summary>
-internal sealed class TimedOutputArc<T> : IOutputArc where T : notnull
+internal sealed class TimedOutputArc<T>(
+    Place<Timed<T>> place, Func<Multiset<T>> expr, Func<int> arcDelay, string inscription) : IOutputArc
+    where T : notnull
 {
-    private readonly Place<Timed<T>> _place;
-    private readonly Func<T>         _valueExpr;
-    private readonly Func<int>       _arcDelay;
-    private readonly Func<int>       _transitionDelay;
-    private readonly Func<CpnTime>   _getClock;
+    public IPlaceInternal Place => place;
+    public string Inscription   => inscription;
 
-    public TimedOutputArc(
-        Place<Timed<T>> place, Func<T> valueExpr, Func<int> arcDelay,
-        Func<int> transitionDelay, Func<CpnTime> getClock)
+    public object Produce(CpnTime clock, int transitionDelay)
     {
-        _place           = place;
-        _valueExpr       = valueExpr;
-        _arcDelay        = arcDelay;
-        _transitionDelay = transitionDelay;
-        _getClock        = getClock;
-    }
-
-    public IPlaceInternal Place => _place;
-    public string Inscription   => "";   // delay expression can't be introspected
-
-    public object Produce()
-    {
-        var delay = _transitionDelay() + _arcDelay();
+        var delay = transitionDelay + arcDelay();
         if (delay < 0)
             throw new InvalidOperationException(
-                $"Negative time delay ({delay}) on output arc to '{_place.Name}': time stamps cannot lie in the past.");
-        return Multiset.Of(Timed<T>.After(_valueExpr(), _getClock(), delay));
+                $"Negative time delay ({delay}) on output arc to '{place.Name}': time stamps cannot lie in the past.");
+
+        var colours = expr();
+        var tokens  = Multiset<Timed<T>>.Empty;
+        foreach (var colour in colours.DistinctItems())
+            tokens = tokens.Add(new Timed<T>(colour, clock + delay), colours.Count(colour));
+        return tokens;
     }
 }
 
 // ── TimedCpnModel ─────────────────────────────────────────────────────────────
 
 /// <summary>
-/// Base class for timed CPN models. Provides a global clock, helper methods for
-/// creating timed places, and a clock-aware <see cref="AddTransition"/> override
-/// so all timed arcs share the same clock reference automatically.
+/// Base class for timed CPN models (Jensen &amp; Kristensen 2009, Chapter 10): a CPN with a
+/// global clock and timed places. The state of a timed model is its marking <em>and</em> the
+/// clock, so <see cref="CpnModel.Reset"/>, <see cref="CpnModel.GetState"/> and
+/// <see cref="CpnModel.SetState"/> cover both.
 /// </summary>
 /// <remarks>
-/// Simulate with <see cref="TimedCpnSimulator"/> which advances the clock when
-/// no transitions are enabled but future-timestamped tokens exist.
+/// <see cref="CpnSimulator"/> advances the clock when nothing is enabled at the current model
+/// time; <see cref="TimedCpnSimulator"/> adds a time limit and reports the final time.
 /// </remarks>
 public abstract class TimedCpnModel : CpnModel
 {
     private CpnTime _globalClock = CpnTime.Zero;
-    private readonly List<Func<CpnTime, CpnTime?>> _timedPlaceInspectors = [];
 
     protected TimedCpnModel(string? name = null) : base(name) { }
 
-    /// <summary>The current global simulation clock.</summary>
+    /// <summary>The current value of the global clock.</summary>
     public CpnTime GlobalClock => _globalClock;
 
-    /// <summary>Advances the global clock. Called exclusively by <see cref="TimedCpnSimulator"/>.</summary>
+    internal override CpnTime Clock => _globalClock;
+
+    /// <summary>Sets the global clock. The simulator only ever moves it forwards.</summary>
     internal void SetClock(CpnTime time) => _globalClock = time;
 
-    /// <summary>Registers a timed-place inspector from a sub-page.</summary>
-    internal void RegisterTimedPlaceInspector(Func<CpnTime, CpnTime?> inspector)
-        => _timedPlaceInspectors.Add(inspector);
-
     /// <summary>
-    /// Creates a place that holds <see cref="Timed{T}"/> tokens and registers it
-    /// for clock-advancement queries.
+    /// Creates a timed place: a place of colour set <typeparamref name="T"/> whose tokens carry
+    /// time stamps. Its arcs are <c>TimedInput</c> / <c>TimedOutput</c>.
     /// </summary>
     protected Place<Timed<T>> AddTimedPlace<T>(string name, Multiset<Timed<T>>? initial = null)
         where T : notnull
-    {
-        var place = base.AddPlace<Timed<T>>(name, initial);
-
-        // Register an inspector closure so the simulator can find the next ready time.
-        _timedPlaceInspectors.Add(afterClock =>
-        {
-            CpnTime? min = null;
-            foreach (var token in place.Marking.DistinctItems())
-            {
-                if (token.ReadyAt > afterClock &&
-                    (min == null || token.ReadyAt < min.Value))
-                    min = token.ReadyAt;
-            }
-            return min;
-        });
-
-        return place;
-    }
+        => AddPlace(name, initial);
 
     /// <summary>
-    /// Returns the earliest future timestamp across all timed places —
-    /// i.e. the next moment at which at least one token will become ready.
-    /// Returns <see langword="null"/> if no future tokens exist (true deadlock).
+    /// The earliest time stamp later than <paramref name="afterClock"/> on any token of the
+    /// model — the next model time at which more tokens become ready — or
+    /// <see langword="null"/> when no token has a later time stamp.
     /// </summary>
     public CpnTime? GetNextReadyTime(CpnTime afterClock)
     {
         CpnTime? min = null;
-        foreach (var inspect in _timedPlaceInspectors)
+        foreach (var place in Places)
         {
-            var next = inspect(afterClock);
-            if (next.HasValue && (min == null || next.Value < min.Value))
-                min = next.Value;
+            var next = ((IPlaceInternal)place).NextTimeStampAfter(afterClock);
+            if (next.HasValue && (min is null || next.Value < min.Value))
+                min = next;
         }
         return min;
     }
 
-    /// <summary>
-    /// Starts building a transition. The builder automatically inherits this
-    /// model's global clock, enabling <c>TimedInput</c> / <c>TimedOutput</c> arcs.
-    /// </summary>
-    protected new TransitionBuilder AddTransition(string name)
-        => new(name, this, () => _globalClock);
+    /// <summary>Resets every place to its initial marking and the global clock to zero.</summary>
+    public override void Reset()
+    {
+        base.Reset();
+        _globalClock = CpnTime.Zero;
+    }
+
+    public override CpnState GetState() => base.GetState().WithClock(_globalClock);
+
+    public override void SetState(CpnState state)
+    {
+        base.SetState(state);
+        if (state.Clock is { } clock) _globalClock = clock;
+    }
 }

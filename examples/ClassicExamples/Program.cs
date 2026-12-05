@@ -40,8 +40,7 @@ abpSim.TransitionFired += (_, e) =>
 var abpResult = abpSim.Run(new SimulationOptions
 {
     MaxSteps = 150,
-    Random = new Random(17),
-    StopOnDeadlock = true
+    Random = new Random(17)
 });
 
 Console.WriteLine($"\nFinal state:");
@@ -82,8 +81,7 @@ raSim.TransitionFired += (_, e) =>
 var raResult = raSim.Run(new SimulationOptions
 {
     MaxSteps = 40,
-    Random = new Random(42),
-    StopOnDeadlock = true
+    Random = new Random(42)
 });
 
 Console.WriteLine($"\nFinal state:");
@@ -119,8 +117,7 @@ rwSim.TransitionFired += (_, e) =>
 var rwResult = rwSim.Run(new SimulationOptions
 {
     MaxSteps = 30,
-    Random = new Random(7),
-    StopOnDeadlock = true
+    Random = new Random(7)
 });
 
 Console.WriteLine($"\nFinal state:");
@@ -164,8 +161,7 @@ spSim.TransitionFired += (_, e) =>
 var spResult = spSim.Run(new SimulationOptions
 {
     MaxSteps = 60,
-    Random = new Random(3),
-    StopOnDeadlock = true
+    Random = new Random(3)
 });
 
 Console.WriteLine($"\nFinal state:");

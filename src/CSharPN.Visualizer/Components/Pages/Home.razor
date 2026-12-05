@@ -52,8 +52,8 @@
         <div class="speed-ctrl" title="Auto-step interval">
             <label>Speed</label>
             <input type="range" min="50" max="1500" step="50"
-                   value="@Sim.SpeedMs" @onchange="OnSpeedChange" />
-            <span>@(1000 / Sim.SpeedMs)×/s</span>
+                   value="@(SpeedSliderSpan - Sim.SpeedMs)" @onchange="OnSpeedChange" />
+            <span>@((1000.0 / Sim.SpeedMs).ToString("0.#", System.Globalization.CultureInfo.InvariantCulture))×/s</span>
         </div>
 
         <div class="zoom-ctrl">
@@ -147,7 +147,7 @@
                     var active  = IsArcActive(arc.FromId, arc.ToId);
                     var cls     = "arc " + (active ? "arc-active" : "");
                     var marker  = active ? "url(#ah-active)" : "url(#ah)";
-                    var inscrip = _arcInscriptions.GetValueOrDefault((arc.FromId, arc.ToId), "");
+                    var inscrip = _arcInscriptions.GetValueOrDefault(arc.Key, "");
                     // User bends take priority; otherwise the auto-layout's waypoints are used
                     // (bends of long arcs, offset lines of double arcs) unless an endpoint has
                     // been dragged, in which case the auto-route no longer applies.
@@ -156,17 +156,19 @@
 
                     // Raw border points (without arrowhead pullback) stored in data attrs for JS
                     var (epX1, epY1, epBX, epBY) = ArcBorderPoints(arc);
-                    var arcPathKey = $"{arc.FromId}|{arc.ToId}";
+                    var arcPathKey = arc.Key;   // one per arc, also among parallel arcs
 
                     @if (hasBends)
                     {
                         // Bent arc: polyline through waypoints
                         var d = BentArcPath(epX1, epY1, epBX, epBY, bends!);
                         <path data-arc-path="@arcPathKey"
+                              data-arc-from="@arc.FromId" data-arc-to="@arc.ToId"
                               data-arc-sx="@Fmt(epX1)" data-arc-sy="@Fmt(epY1)"
                               data-arc-ex="@Fmt(epBX)" data-arc-ey="@Fmt(epBY)"
                               d="@d" class="@cls" marker-end="@marker" />
                         <path d="@d" class="arc-hit" pointer-events="all"
+                              data-arc-key="@arcPathKey"
                               data-arc-from="@arc.FromId" data-arc-to="@arc.ToId"
                               @onclick="() => OnArcClick(arc.FromId, arc.ToId)" />
                         @if (inscrip != "")
@@ -182,17 +184,19 @@
                         var (x1, y1, bx, by) = ArcLine(arc);
                         var straightD = BentArcPath(x1, y1, bx, by, []);
                         <path data-arc-path="@arcPathKey"
+                              data-arc-from="@arc.FromId" data-arc-to="@arc.ToId"
                               data-arc-sx="@Fmt(epX1)" data-arc-sy="@Fmt(epY1)"
                               data-arc-ex="@Fmt(epBX)" data-arc-ey="@Fmt(epBY)"
                               d="@straightD" class="@cls" marker-end="@marker" />
                         <path d="@straightD" class="arc-hit" pointer-events="all"
+                              data-arc-key="@arcPathKey"
                               data-arc-from="@arc.FromId" data-arc-to="@arc.ToId"
                               @onclick="() => OnArcClick(arc.FromId, arc.ToId)" />
                         @if (inscrip != "")
                         {
                             var (ix, iy) = ArcInscriptionPos(x1, y1, bx, by, null);
                             @DraggableLabel("arc-inscription", arcPathKey, "inscription", ix, iy,
-                                "text-anchor=\"middle\" dominant-baseline=\"central\"",
+                                "text-anchor=\"middle\" dy=\"0.32em\"",
                                 inscrip, InscriptionMarkup(arc, inscrip))
                         }
                     }
@@ -400,7 +404,8 @@
     private double _panX = 0, _panY = 0;
 
     private Dictionary<string, (double X, double Y)>             _dragOverrides = [];
-    private Dictionary<(string, string), List<(double X, double Y)>> _arcBends = [];
+    // User-placed bends, keyed by LayoutArc.Key
+    private Dictionary<string, List<(double X, double Y)>> _arcBends = [];
     // User drag offsets for movable labels, keyed by (entityId, kind).
     private Dictionary<(string Id, string Kind), (double Dx, double Dy)> _labelOffsets = [];
 
@@ -411,9 +416,10 @@
     private HashSet<string>                 _enabledTransIds = [];
 
     // Arc/guard annotations derived from the model structure
-    private Dictionary<(string From, string To), string> _arcInscriptions = [];
-    // (From, To) of every arc on the current page, to find reverse partners
-    private HashSet<(string From, string To)> _arcPairs = [];
+    // Inscription of every arc of the model, keyed by LayoutArc.Key
+    private Dictionary<string, string> _arcInscriptions = [];
+    // The arcs on the current page that share their two end nodes (in either direction)
+    private Dictionary<(string, string), List<LayoutArc>> _arcGroups = [];
     private Dictionary<string, string>                   _guardLabels     = [];
     // Transition name → the names of its variables (Var(t)), to find them in inscriptions
     private Dictionary<string, HashSet<string>>          _transitionVars  = [];
@@ -466,8 +472,8 @@
     {
         _dragOverrides[id] = (x, y);
         Sim.SaveNodePosition(id, x, y);
-        foreach (var key in _arcBends.Keys.Where(k => k.Item1 == id || k.Item2 == id).ToList())
-            DropStraightBends(key);
+        foreach (var arc in Sim.Layout.Arcs.Where(a => a.FromId == id || a.ToId == id))
+            DropStraightBends(arc);
         InvokeAsync(StateHasChanged);
     }
 
@@ -478,12 +484,13 @@
     /// </summary>
     private const double StraightBendTolerance = 6;
 
-    private void DropStraightBends((string From, string To) key)
+    private void DropStraightBends(LayoutArc arc)
     {
+        var key = arc.Key;
         if (!_arcBends.TryGetValue(key, out var bends) || bends.Count == 0) return;
-        var pts = new List<(double X, double Y)> { NodePos(key.From) };
+        var pts = new List<(double X, double Y)> { NodePos(arc.FromId) };
         pts.AddRange(bends);
-        pts.Add(NodePos(key.To));
+        pts.Add(NodePos(arc.ToId));
 
         bool changed = false, removed = true;
         while (removed && pts.Count > 2)
@@ -503,7 +510,7 @@
 
         var remaining = pts.GetRange(1, pts.Count - 2);
         if (remaining.Count == 0) _arcBends.Remove(key); else _arcBends[key] = remaining;
-        Sim.SaveArcBends(key.From, key.To, remaining);
+        Sim.SaveArcBends(key, remaining);
     }
 
     private static double DistanceToLine((double X, double Y) p, (double X, double Y) a, (double X, double Y) b)
@@ -526,27 +533,27 @@
     }
 
     [JSInvokable]
-    public void FinalizeArcWaypoints(string fromId, string toId, double[] xs, double[] ys)
+    public void FinalizeArcWaypoints(string arcKey, double[] xs, double[] ys)
     {
-        var key = (fromId, toId);
+        var key = arcKey;
         if (xs.Length == 0)
             _arcBends.Remove(key);
         else
             _arcBends[key] = xs.Zip(ys, (x, y) => (x, y)).ToList();
-        Sim.SaveArcBends(fromId, toId, _arcBends.GetValueOrDefault(key) ?? []);
-        DropStraightBends(key);
+        Sim.SaveArcBends(key, _arcBends.GetValueOrDefault(key) ?? []);
+        if (Sim.Layout.Arcs.FirstOrDefault(a => a.Key == key) is { } arc) DropStraightBends(arc);
         InvokeAsync(StateHasChanged);
     }
 
     [JSInvokable]
-    public void RemoveArcWaypoint(string fromId, string toId, int index)
+    public void RemoveArcWaypoint(string arcKey, int index)
     {
-        var key = (fromId, toId);
+        var key = arcKey;
         if (!_arcBends.TryGetValue(key, out var bends)) return;
         if (index < 0 || index >= bends.Count) return;
         bends.RemoveAt(index);
         if (bends.Count == 0) _arcBends.Remove(key);
-        Sim.SaveArcBends(fromId, toId, _arcBends.GetValueOrDefault(key) ?? []);
+        Sim.SaveArcBends(key, _arcBends.GetValueOrDefault(key) ?? []);
         InvokeAsync(StateHasChanged);
     }
 
@@ -605,8 +612,12 @@
     private async Task OnRun()   { if (CanStep) _ = Sim.StartRunAsync(); await Task.CompletedTask; }
     private void       OnPause() => Sim.PauseRun();
 
+    // The slider runs from slow (left) to fast (right); the interval is its mirror image
+    // within the slider's range 50..1500 ms.
+    private const int SpeedSliderSpan = 50 + 1500;
+
     private void OnSpeedChange(ChangeEventArgs e)
-        => Sim.SpeedMs = int.TryParse(e.Value?.ToString(), out var v) ? v : 300;
+        => Sim.SpeedMs = int.TryParse(e.Value?.ToString(), out var v) ? SpeedSliderSpan - v : 300;
 
     private async Task OnFireBinding(Transition t, BindingSnapshot b)
     {
@@ -766,7 +777,7 @@
     {
         if (Sim.Model == null) return;
         _nodeById = Sim.Layout.Nodes.ToDictionary(n => n.Id);
-        _arcPairs = Sim.Layout.Arcs.Select(a => (a.FromId, a.ToId)).ToHashSet();
+        _arcGroups = Sim.Layout.Arcs.GroupBy(NodePair).ToDictionary(g => g.Key, g => g.ToList());
         _places   = Sim.Model.Places.ToDictionary(p => p.Name);
 
         _activePlaceIds = Sim.EnabledBindings
@@ -780,21 +791,13 @@
             .ToHashSet();
 
         // Arc inscriptions and guard labels (constant per model load)
-        _arcInscriptions.Clear();
+        _arcInscriptions = ArcInscriptions.ByArcKey(Sim.Model.Transitions);
         _guardLabels.Clear();
         _transitionVars.Clear();
         foreach (var t in Sim.Model.Transitions)
         {
             _guardLabels[t.Name] = t.GuardLabel;
             _transitionVars[t.Name] = t.VariableNames.ToHashSet();
-            foreach (var av in t.GetArcViews())
-            {
-                if (av.Inscription == "") continue;
-                var key = av.Direction == ArcDirection.Input
-                    ? (av.Place.Name, t.Name)
-                    : (t.Name, av.Place.Name);
-                _arcInscriptions[key] = av.Inscription;
-            }
         }
 
         // Port labels for hierarchical page views
@@ -856,57 +859,69 @@
     /// </summary>
     private List<(double X, double Y)>? EffectiveWaypoints(LayoutArc arc)
     {
-        if (_arcBends.TryGetValue((arc.FromId, arc.ToId), out var bends) && bends.Count > 0) return bends;
+        if (_arcBends.TryGetValue(arc.Key, out var bends) && bends.Count > 0) return bends;
         if (arc.Waypoints.Count > 0 && !HasDragOverride(arc)) return arc.Waypoints.ToList();
-        if (HasSeparatedPartner(arc)) return SeparatedDoubleArcWaypoints(arc);
+        if (arc.Lane != 0 && IsSeparated(arc)) return SeparatedArcWaypoints(arc);
         return null;
     }
 
-    /// <summary>Offset of each half of a separated double arc from the centre line.</summary>
-    private const double DoubleArcOffset = 12;
+    /// <summary>The two end nodes of an arc regardless of its direction.</summary>
+    private static (string, string) NodePair(LayoutArc arc)
+        => string.CompareOrdinal(arc.FromId, arc.ToId) <= 0 ? (arc.FromId, arc.ToId) : (arc.ToId, arc.FromId);
+
+    /// <summary>The arcs between the same two nodes as <paramref name="arc"/>, itself included.</summary>
+    private List<LayoutArc> ArcGroup(LayoutArc arc)
+        => _arcGroups.GetValueOrDefault(NodePair(arc)) ?? [arc];
 
     /// <summary>
-    /// True when the arc has a reverse partner (place→transition and transition→place
-    /// between the same two nodes) with a different inscription. Such a pair cannot be
-    /// drawn as one line with two arrowheads (CPN Tools' bidirectional arc requires equal
-    /// inscriptions), so the two arcs are drawn side by side, each with its own inscription.
+    /// True when the arc shares its two end nodes with other arcs and must be drawn beside
+    /// them, each with its own inscription. That holds for parallel arcs (several arcs in the
+    /// same direction, e.g. two input arcs from one place) and for a reverse pair
+    /// (place→transition and transition→place) with different inscriptions. A reverse pair
+    /// with equal inscriptions is drawn as one line with two arrowheads, as CPN Tools'
+    /// bidirectional arc.
     /// </summary>
-    private bool HasSeparatedPartner(LayoutArc arc)
-        => _arcPairs.Contains((arc.ToId, arc.FromId))
-           && _arcInscriptions.GetValueOrDefault((arc.FromId, arc.ToId), "")
-              != _arcInscriptions.GetValueOrDefault((arc.ToId, arc.FromId), "");
+    private bool IsSeparated(LayoutArc arc)
+    {
+        var group = ArcGroup(arc);
+        if (group.Count < 2) return false;
+        if (group.Count == 2 && group[0].FromId != group[1].FromId)
+            return _arcInscriptions.GetValueOrDefault(group[0].Key, "")
+                != _arcInscriptions.GetValueOrDefault(group[1].Key, "");
+        return true;
+    }
 
     /// <summary>
-    /// Waypoints for one half of a separated double arc: the centre line shifted
-    /// <see cref="DoubleArcOffset"/> to the arc's left (relative to its own direction), so the
-    /// reverse arc, shifted to <i>its</i> left, lands on the opposite side.
+    /// Waypoints for a separated arc: the centre line shifted <see cref="LayoutArc.Lane"/> to
+    /// the arc's left (relative to its own direction), so a reverse arc, shifted to <i>its</i>
+    /// left, lands on the opposite side and parallel arcs land in lanes of their own.
     /// </summary>
-    private List<(double X, double Y)> SeparatedDoubleArcWaypoints(LayoutArc arc)
+    private List<(double X, double Y)> SeparatedArcWaypoints(LayoutArc arc)
     {
         var (x1, y1, x2, y2) = ArcLine(arc);
         double dx = x2 - x1, dy = y2 - y1, len = Math.Sqrt(dx * dx + dy * dy);
         if (len < 1) return [];
-        double nx = -dy / len * DoubleArcOffset, ny = dx / len * DoubleArcOffset;
+        double nx = -dy / len * arc.Lane, ny = dx / len * arc.Lane;
         return [(x1 + dx * 0.2 + nx, y1 + dy * 0.2 + ny), (x1 + dx * 0.8 + nx, y1 + dy * 0.8 + ny)];
     }
 
     /// <summary>
     /// Position and anchoring of an arc inscription. Ordinarily centred beside the arc's
-    /// midpoint; for one half of a separated double arc it goes on the outer side of that
-    /// half and is anchored so the text extends away from the line instead of across it,
-    /// keeping the two inscriptions apart.
+    /// midpoint; for a separated arc (see <see cref="IsSeparated"/>) it goes on the outer side
+    /// of that arc and is anchored so the text extends away from the line instead of across
+    /// it, keeping the inscriptions apart.
     /// </summary>
     private (double X, double Y, string Anchor) ArcInscriptionPlacement(
         LayoutArc arc, double x1, double y1, double x2, double y2, List<(double X, double Y)> bends)
     {
-        const string centred = "text-anchor=\"middle\" dominant-baseline=\"central\"";
-        if (!HasSeparatedPartner(arc) || bends.Count == 0)
+        const string centred = "text-anchor=\"middle\" dy=\"0.32em\"";
+        if (!IsSeparated(arc) || bends.Count == 0)
         {
             var (ix, iy) = ArcInscriptionPos(x1, y1, x2, y2, null);
             return (ix, iy, centred);
         }
 
-        // Midpoint of the drawn route, and which side of the partner's route it lies on
+        // Midpoint of the drawn route, and which side of the other arcs' routes it lies on
         // (long double arcs may both be routed on the same side of the centre line).
         var (mx, my) = RouteMidpoint(arc);
         var (fx, fy) = NodePos(arc.FromId);
@@ -914,15 +929,16 @@
         double dx = tx - fx, dy = ty - fy, len = Math.Sqrt(dx * dx + dy * dy);
         if (len < 1) return (mx, my, centred);
         double nx = -dy / len, ny = dx / len;
-        var partner = Sim.Layout.Arcs.First(a => a.FromId == arc.ToId && a.ToId == arc.FromId);
-        var (px, py) = RouteMidpoint(partner);
+        var others = ArcGroup(arc).Where(a => a.Key != arc.Key).Select(RouteMidpoint).ToList();
+        if (others.Count == 0) return (mx, my, centred);
+        double px = others.Average(o => o.X), py = others.Average(o => o.Y);
         if ((mx - px) * nx + (my - py) * ny < 0) { nx = -nx; ny = -ny; }
 
         double lx = mx + nx * 6, ly = my + ny * 6;
-        string anchor = nx > 0.35 ? "text-anchor=\"start\" dominant-baseline=\"central\""
-                      : nx < -0.35 ? "text-anchor=\"end\" dominant-baseline=\"central\""
-                      : ny > 0 ? "text-anchor=\"middle\" dominant-baseline=\"hanging\""
-                      : "text-anchor=\"middle\" dominant-baseline=\"text-after-edge\"";
+        string anchor = nx > 0.35 ? "text-anchor=\"start\" dy=\"0.32em\""
+                      : nx < -0.35 ? "text-anchor=\"end\" dy=\"0.32em\""
+                      : ny > 0 ? "text-anchor=\"middle\" dy=\"0.8em\""
+                      : "text-anchor=\"middle\" dy=\"-0.25em\"";
         return (lx, ly, anchor);
     }
 

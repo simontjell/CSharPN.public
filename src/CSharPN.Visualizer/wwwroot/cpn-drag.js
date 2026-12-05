@@ -82,9 +82,10 @@ function buildPolyPath(sx, sy, ex, ey, waypoints) {
 }
 
 // Redraw an arc path + its hit-area overlay in the DOM.
-function repaintArc(svg, fromId, toId, sx, sy, ex, ey, waypoints) {
-    const pathEl = svg.querySelector(`[data-arc-path="${fromId}|${toId}"]`);
-    const hitEl  = svg.querySelector(`.arc-hit[data-arc-from="${fromId}"][data-arc-to="${toId}"]`);
+// arcKey identifies one arc ("fromId|toId", plus "|index" for parallel arcs).
+function repaintArc(svg, arcKey, sx, sy, ex, ey, waypoints) {
+    const pathEl = svg.querySelector(`[data-arc-path="${arcKey}"]`);
+    const hitEl  = svg.querySelector(`.arc-hit[data-arc-key="${arcKey}"]`);
     const d = buildPolyPath(sx, sy, ex, ey, waypoints);
     if (pathEl) pathEl.setAttribute('d', d);
     if (hitEl)  hitEl.setAttribute('d', d);
@@ -94,9 +95,8 @@ function repaintArc(svg, fromId, toId, sx, sy, ex, ey, waypoints) {
 // Called on every mousemove during a node drag for live arc feedback.
 function updateConnectedArcs(svg, movedNodeId, parseTranslate) {
     for (const pathEl of svg.querySelectorAll('[data-arc-path]')) {
-        const parts = (pathEl.dataset.arcPath ?? '').split('|');
-        if (parts.length !== 2) continue;
-        const [fnId, tnId] = parts;
+        const fnId = pathEl.dataset.arcFrom, tnId = pathEl.dataset.arcTo;
+        if (!fnId || !tnId) continue;
         if (fnId !== movedNodeId && tnId !== movedNodeId) continue;
 
         const fnEl = svg.querySelector(`[data-node-id="${fnId}"]`);
@@ -120,7 +120,7 @@ function updateConnectedArcs(svg, movedNodeId, parseTranslate) {
         pathEl.dataset.arcSx = sx; pathEl.dataset.arcSy = sy;
         pathEl.dataset.arcEx = ex; pathEl.dataset.arcEy = ey;
 
-        repaintArc(svg, fnId, tnId, sx, sy, ex, ey, waypoints);
+        repaintArc(svg, pathEl.dataset.arcPath, sx, sy, ex, ey, waypoints);
     }
 }
 
@@ -183,7 +183,7 @@ function nearestArcPath(svg, px, py, thresholdSvg) {
 }
 
 
-// Highlight the arc an inscription belongs to (label id is "fromId|toId"), so the
+// Highlight the arc an inscription belongs to (label id is the arc key), so the
 // user can see which arc a label is attached to while hovering or dragging it.
 function setArcHighlight(svg, labelEl, on) {
     if (!labelEl || labelEl.dataset.labelKind !== 'inscription') return;
@@ -210,12 +210,12 @@ export function initDrag(dotNetRef, svgId) {
     }
 
     let nodeDrag     = null;   // { g, nodeId, offX, offY, stickyArcs }
-    let arcDrag      = null;   // { fromId, toId, wpIndex, sx, sy, ex, ey, waypoints }
+    let arcDrag      = null;   // { arcKey, wpIndex, sx, sy, ex, ey, waypoints }
     let canvasDrag   = null;   // { startClientX, startClientY, startVBX, startVBY }
     let labelDrag    = null;   // { el, id, kind, gx, gy, bx, by, offX, offY }
     let nodeMoved    = false;  // true once the node actually moved — suppresses the ensuing click
     let wheelTimer   = null;
-    // stickyArc entries: { fromId, toId, isFrom, wps, sx, sy, ex, ey, modified }
+    // stickyArc entries: { arcKey, isFrom, wps, sx, sy, ex, ey, modified }
 
     svg.style.cursor = 'default';
 
@@ -261,19 +261,19 @@ export function initDrag(dotNetRef, svgId) {
             const arcPathEl = nearestArcPath(svg, pt.x, pt.y, arcThreshold());
             if (arcPathEl) {
                 e.preventDefault(); e.stopPropagation();
-                const [fromId, toId] = (arcPathEl.dataset.arcPath ?? '').split('|');
+                const arcKey = arcPathEl.dataset.arcPath ?? '';
                 const sx = parseFloat(arcPathEl.dataset.arcSx), sy = parseFloat(arcPathEl.dataset.arcSy);
                 const ex = parseFloat(arcPathEl.dataset.arcEx), ey = parseFloat(arcPathEl.dataset.arcEy);
                 const waypoints = getArcWaypoints(arcPathEl);
 
                 const nearIdx = nearestWaypoint(waypoints, pt.x, pt.y);
                 if (nearIdx >= 0) {
-                    arcDrag = { fromId, toId, wpIndex: nearIdx, sx, sy, ex, ey, waypoints };
+                    arcDrag = { arcKey, wpIndex: nearIdx, sx, sy, ex, ey, waypoints };
                 } else {
                     const insertIdx = findInsertIdx(sx, sy, ex, ey, waypoints, pt.x, pt.y);
                     waypoints.splice(insertIdx, 0, { x: pt.x, y: pt.y });
-                    repaintArc(svg, fromId, toId, sx, sy, ex, ey, waypoints);
-                    arcDrag = { fromId, toId, wpIndex: insertIdx, sx, sy, ex, ey, waypoints };
+                    repaintArc(svg, arcKey, sx, sy, ex, ey, waypoints);
+                    arcDrag = { arcKey, wpIndex: insertIdx, sx, sy, ex, ey, waypoints };
                 }
                 return;
             }
@@ -297,9 +297,8 @@ export function initDrag(dotNetRef, svgId) {
         // bend is preserved by moving the endpoint waypoint's Y together with the node.
         const stickyArcs = [];
         for (const pathEl of svg.querySelectorAll('[data-arc-path]')) {
-            const parts = (pathEl.dataset.arcPath ?? '').split('|');
-            if (parts.length !== 2) continue;
-            const [fnId, tnId] = parts;
+            const fnId = pathEl.dataset.arcFrom, tnId = pathEl.dataset.arcTo;
+            if (!fnId || !tnId) continue;
             const isFrom = fnId === g.dataset.nodeId;
             const isTo   = tnId === g.dataset.nodeId;
             if (!isFrom && !isTo) continue;
@@ -309,7 +308,7 @@ export function initDrag(dotNetRef, svgId) {
             if (Math.abs(checkWp.y - cy) > 12) continue;   // not orthogonally aligned
             const sx = parseFloat(pathEl.dataset.arcSx), sy = parseFloat(pathEl.dataset.arcSy);
             const ex = parseFloat(pathEl.dataset.arcEx), ey = parseFloat(pathEl.dataset.arcEy);
-            stickyArcs.push({ fromId: fnId, toId: tnId, isFrom, wps, sx, sy, ex, ey, modified: false });
+            stickyArcs.push({ arcKey: pathEl.dataset.arcPath, isFrom, wps, sx, sy, ex, ey, modified: false });
         }
         nodeDrag.stickyArcs = stickyArcs;
     };
@@ -339,7 +338,7 @@ export function initDrag(dotNetRef, svgId) {
             e.preventDefault();
             const pt = svgPt(e);
             arcDrag.waypoints[arcDrag.wpIndex] = { x: pt.x, y: pt.y };
-            repaintArc(svg, arcDrag.fromId, arcDrag.toId,
+            repaintArc(svg, arcDrag.arcKey,
                        arcDrag.sx, arcDrag.sy, arcDrag.ex, arcDrag.ey, arcDrag.waypoints);
             return;
         }
@@ -356,7 +355,7 @@ export function initDrag(dotNetRef, svgId) {
             // recomputes border-points correctly.
             if (e.shiftKey) {
                 for (const sa of nodeDrag.stickyArcs) {
-                    const pathEl = svg.querySelector(`[data-arc-path="${sa.fromId}|${sa.toId}"]`);
+                    const pathEl = svg.querySelector(`[data-arc-path="${sa.arcKey}"]`);
                     if (!pathEl) continue;
                     if (sa.isFrom) sa.wps[0] = { x: sa.wps[0].x, y: ny };
                     else           sa.wps[sa.wps.length - 1] = { x: sa.wps[sa.wps.length - 1].x, y: ny };
@@ -366,7 +365,7 @@ export function initDrag(dotNetRef, svgId) {
                     const arcEx = parseFloat(pathEl.dataset.arcEx), arcEy = parseFloat(pathEl.dataset.arcEy);
                     const d = buildPolyPath(arcSx, arcSy, arcEx, arcEy, sa.wps);
                     pathEl.setAttribute('d', d);
-                    const hitEl = svg.querySelector(`.arc-hit[data-arc-from="${sa.fromId}"][data-arc-to="${sa.toId}"]`);
+                    const hitEl = svg.querySelector(`.arc-hit[data-arc-key="${sa.arcKey}"]`);
                     if (hitEl) hitEl.setAttribute('d', d);
                 }
             }
@@ -400,9 +399,9 @@ export function initDrag(dotNetRef, svgId) {
             return;
         }
         if (arcDrag) {
-            const { fromId, toId, waypoints } = arcDrag;
+            const { arcKey, waypoints } = arcDrag;
             dotNetRef.invokeMethodAsync('FinalizeArcWaypoints',
-                fromId, toId,
+                arcKey,
                 waypoints.map(w => w.x),
                 waypoints.map(w => w.y)).catch(() => {});
             arcDrag = null;
@@ -425,7 +424,7 @@ export function initDrag(dotNetRef, svgId) {
             for (const sa of nodeDrag.stickyArcs) {
                 if (!sa.modified) continue;
                 dotNetRef.invokeMethodAsync('FinalizeArcWaypoints',
-                    sa.fromId, sa.toId,
+                    sa.arcKey,
                     sa.wps.map(w => w.x),
                     sa.wps.map(w => w.y)).catch(() => {});
             }
@@ -457,12 +456,11 @@ export function initDrag(dotNetRef, svgId) {
         const pt = svgPt(e);
         const arcPathEl = nearestArcPath(svg, pt.x, pt.y, arcThreshold());
         if (!arcPathEl) return;
-        const [fromId, toId] = (arcPathEl.dataset.arcPath ?? '').split('|');
         const waypoints = getArcWaypoints(arcPathEl);
         const nearIdx = nearestWaypoint(waypoints, pt.x, pt.y, 20);
         if (nearIdx >= 0) {
             e.preventDefault(); e.stopPropagation();
-            dotNetRef.invokeMethodAsync('RemoveArcWaypoint', fromId, toId, nearIdx).catch(() => {});
+            dotNetRef.invokeMethodAsync('RemoveArcWaypoint', arcPathEl.dataset.arcPath, nearIdx).catch(() => {});
         }
     };
 

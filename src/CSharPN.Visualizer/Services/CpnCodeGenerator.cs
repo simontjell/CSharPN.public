@@ -14,7 +14,7 @@ public static class CpnCodeGenerator
     /// <param name="placeTypes">placeId → C# type, e.g. "int"</param>
     /// <param name="placeInits">placeId → C# init expression, e.g. "Multiset.Of(1,2,3)"</param>
     /// <param name="transGuards">transId → C# bool expression, e.g. "x.Val > 0"</param>
-    /// <param name="arcInscriptions">(fromId,toId) → inscription:
+    /// <param name="arcInscriptions"><see cref="LayoutArc.Key"/> → inscription:
     ///   input arc  (place→trans): variable name, e.g. "x"
     ///   output arc (trans→place): C# expression,  e.g. "x.Val + 1"
     /// </param>
@@ -25,7 +25,7 @@ public static class CpnCodeGenerator
         IReadOnlyDictionary<string, string>           placeTypes,
         IReadOnlyDictionary<string, string>           placeInits,
         IReadOnlyDictionary<string, string>           transGuards,
-        IReadOnlyDictionary<(string, string), string> arcInscriptions,
+        IReadOnlyDictionary<string, string>           arcInscriptions,
         string declarations = "",
         string modelName    = "EditedModel")
     {
@@ -62,7 +62,7 @@ public static class CpnCodeGenerator
             if (!nodeMap.TryGetValue(arc.FromId, out var fn) || !fn.IsPlace) continue;
             if (!nodeMap.TryGetValue(arc.ToId,   out var tn) || tn.IsPlace)  continue;
             // place → transition = input arc
-            var insc = arcInscriptions.GetValueOrDefault((arc.FromId, arc.ToId), "");
+            var insc = arcInscriptions.GetValueOrDefault(arc.Key, "");
             if (!IsVarName(insc) || seenVars.ContainsKey(insc)) continue;
             seenVars[insc] = placeTypes.GetValueOrDefault(arc.FromId, "int");
         }
@@ -84,7 +84,7 @@ public static class CpnCodeGenerator
             foreach (var arc in arcList.Where(a => a.ToId == t.Id))
             {
                 if (!nodeMap.TryGetValue(arc.FromId, out var fn2) || !fn2.IsPlace) continue;
-                var insc = arcInscriptions.GetValueOrDefault((arc.FromId, arc.ToId), "");
+                var insc = arcInscriptions.GetValueOrDefault(arc.Key, "");
                 if (!string.IsNullOrWhiteSpace(insc))
                     sb.AppendLine($"            .Input({PVar(arc.FromId)}, {insc})");
             }
@@ -98,7 +98,7 @@ public static class CpnCodeGenerator
             foreach (var arc in arcList.Where(a => a.FromId == t.Id))
             {
                 if (!nodeMap.TryGetValue(arc.ToId, out var tn2) || !tn2.IsPlace) continue;
-                var insc = arcInscriptions.GetValueOrDefault((arc.FromId, arc.ToId), "");
+                var insc = arcInscriptions.GetValueOrDefault(arc.Key, "");
                 if (!string.IsNullOrWhiteSpace(insc) && insc != "?")
                     sb.AppendLine($"            .Output({PVar(arc.ToId)}, () => {insc})");
             }
