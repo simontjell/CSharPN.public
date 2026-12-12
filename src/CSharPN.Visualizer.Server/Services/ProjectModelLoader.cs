@@ -30,7 +30,11 @@ public sealed class ProjectModelLoader
         string? ModelName,
         IReadOnlyList<string> ModelsInFile,
         IReadOnlyList<CompileDiagnostic> Diagnostics,
-        string ProjectPath);
+        string ProjectPath)
+    {
+        /// <summary>The classes of <see cref="ModelsInFile"/>, in the order they are declared.</summary>
+        public IReadOnlyList<Type> ModelTypes { get; init; } = [];
+    }
 
     private ModelLoadContext? _previous;
 
@@ -155,7 +159,10 @@ public sealed class ProjectModelLoader
         try
         {
             var model = (CpnModel)Activator.CreateInstance(type, nonPublic: true)!;
-            return new LoadResult(model, type.Name, modelsInFile.Select(c => c.FullName).ToList(), diagnostics, project);
+            return new LoadResult(model, type.Name, modelsInFile.Select(c => c.FullName).ToList(), diagnostics, project)
+            {
+                ModelTypes = modelsInFile.Select(c => modelTypes[c.FullName]).ToList(),
+            };
         }
         catch (MissingMethodException)
         {

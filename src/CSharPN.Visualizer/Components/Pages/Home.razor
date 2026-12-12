@@ -12,7 +12,17 @@
     <header class="ctrl-bar">
         <span class="brand">CSharPN</span>
 
-        @if (Sim.HideModelSelector)
+        @if (Sim.HideModelSelector && Sim.FileModels.Count > 1)
+        {
+            <select class="model-select" value="@Sim.ModelName" @onchange="OnFileModelChange"
+                    title="The models this file declares">
+                @foreach (var name in Sim.FileModels)
+                {
+                    <option value="@name">@name</option>
+                }
+            </select>
+        }
+        else if (Sim.HideModelSelector)
         {
             <span class="model-name-label">@Sim.ModelName</span>
         }
@@ -643,6 +653,12 @@
     {
         _selectedModel = e.Value?.ToString() ?? "";
         await LoadModel(_selectedModel);
+    }
+
+    private async Task OnFileModelChange(ChangeEventArgs e)
+    {
+        if (e.Value?.ToString() is { Length: > 0 } name && Sim.ChooseFileModel is { } choose)
+            await choose(name);
     }
 
     private async Task OnReset()

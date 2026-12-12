@@ -15,15 +15,21 @@ public class StateSpaceViewTests
     /// <summary>Two processes and a mutex: 3 markings; entering and leaving form two cycles.</summary>
     private sealed class Mutex : CpnModel
     {
-        public Mutex() : base("Mutex")
+        /// <param name="enterLosesProcess">An edited model: Enter no longer puts the process in Critical.</param>
+        /// <param name="leaveKeepsMutex">An edited model: Leave no longer gives the mutex back.</param>
+        public Mutex(bool enterLosesProcess = false, bool leaveKeepsMutex = false) : base("Mutex")
         {
             var idle     = AddPlace("Idle", Multiset.Of(1, 2));
             var critical = AddPlace<int>("Critical");
             var mutex    = AddPlace("Mutex", Multiset.Of(0));
             var p = new Var<int>("p");
             var m = new Var<int>("m");
-            AddTransition("Enter").Input(idle, p).Input(mutex, m).Output(critical, p).Build();
-            AddTransition("Leave").Input(critical, p).Output(idle, p).Output(mutex, () => 0).Build();
+            var enter = AddTransition("Enter").Input(idle, p).Input(mutex, m);
+            if (!enterLosesProcess) enter = enter.Output(critical, p);
+            enter.Build();
+            var leave = AddTransition("Leave").Input(critical, p).Output(idle, p);
+            if (!leaveKeepsMutex) leave = leave.Output(mutex, () => 0);
+            leave.Build();
         }
     }
 
@@ -131,17 +137,72 @@ public class StateSpaceViewTests
     }
 
     [Fact]
-    public async Task Leaving_the_view_drops_the_graph_and_a_reload_restarts_it()
+    public async Task Leaving_the_view_drops_the_graph()
     {
         var sim = await Analysing(new Mutex());
         await sim.OpenStateAsync(2);
 
-        await sim.LoadModelAsync(new Mutex(), "Mutex", preserveMarking: true);
-        sim.StateSpace!.Nodes.Count(n => n.IsExpanded).Should().Be(1, "the graph belongs to the new model");
-
         await sim.SetModeAsync(ViewMode.Simulator);
+
         sim.StateSpace.Should().BeNull();
         sim.StateGraph.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task A_reload_keeps_the_markings_that_are_still_there_expanded_and_selected()
+    {
+        var sim = await Analysing(new Mutex());
+        await sim.OpenStateAsync(2);
+        var old = sim.StateSpace!;
+
+        await sim.LoadModelAsync(new Mutex(), "Mutex", preserveMarking: true);
+
+        var space = sim.StateSpace!;
+        space.Should().NotBeSameAs(old, "the graph belongs to the new model");
+        space.Model.Should().BeSameAs(sim.Model);
+        space.Nodes.Where(n => n.IsExpanded).Select(n => n.Describe())
+             .Should().BeEquivalentTo(old.Nodes.Where(n => n.IsExpanded).Select(n => n.Describe()));
+        sim.SelectedState!.Describe().Should().Be(old[2].Describe());
+        sim.StateGraph!.Nodes.Count(n => n.Expanded).Should().Be(2);
+    }
+
+    [Fact]
+    public async Task A_reload_folds_a_marking_that_the_edit_changed()
+    {
+        var sim = await Analysing(new Mutex());
+        await sim.OpenStateAsync(2);
+
+        // Enter now leads to other markings than the ones that were expanded.
+        await sim.LoadModelAsync(new Mutex(enterLosesProcess: true), "Mutex", preserveMarking: true);
+
+        var space = sim.StateSpace!;
+        space.Nodes.Where(n => n.IsExpanded).Should().Equal(space.Initial);
+        sim.SelectedState.Should().BeSameAs(space.Initial);
+    }
+
+    [Fact]
+    public async Task A_reload_shows_the_new_successors_of_a_marking_that_stays_expanded()
+    {
+        var sim = await Analysing(new Mutex());
+        await sim.OpenStateAsync(2);                   // Leave leads back to the start marking
+
+        await sim.LoadModelAsync(new Mutex(leaveKeepsMutex: true), "Mutex", preserveMarking: true);
+
+        var space = sim.StateSpace!;
+        var kept = space.Nodes.Single(n => n.IsExpanded && n != space.Initial);
+        kept.Outgoing.Should().ContainSingle().Which.Target.Should().NotBe(space.Initial);
+        kept.Outgoing[0].Target.IsExpanded.Should().BeFalse("it is a marking that was not there before");
+    }
+
+    [Fact]
+    public async Task Restarting_the_graph_folds_everything_but_the_start_marking()
+    {
+        var sim = await Analysing(new Mutex());
+        await sim.OpenStateAsync(2);
+
+        await sim.RestartStateSpaceAsync();
+
+        sim.StateSpace!.Nodes.Count(n => n.IsExpanded).Should().Be(1);
     }
 
     [Fact]

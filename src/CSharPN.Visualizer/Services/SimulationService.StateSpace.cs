@@ -101,6 +101,45 @@ public sealed partial class SimulationService
         ExpandLocked(StateSpace.Initial);
     }
 
+    /// <summary>
+    /// Starts the state graph afresh for a model that replaced the one the graph was drawn
+    /// for, and unfolds it as far as it was: a marking that was expanded is expanded again
+    /// when the new model still reaches it through markings that are themselves expanded.
+    /// A marking the edit changed is a new marking, and is drawn faded. The selection is
+    /// kept when its marking is still in the graph.
+    /// </summary>
+    private void ReloadStateSpaceLocked()
+    {
+        var expanded = StateSpace?.Nodes.Where(n => n.IsExpanded).Select(Fingerprint).ToHashSet();
+        var selected = SelectedState is { } s ? Fingerprint(s) : null;
+
+        StartStateSpaceLocked();
+        if (StateSpace is not { } space || expanded is null) return;
+
+        try
+        {
+            // Nodes grows as markings are expanded, so this also reaches what they lead to.
+            for (int i = 0; i < space.Nodes.Count; i++)
+                if (!space.Nodes[i].IsExpanded && expanded.Contains(Fingerprint(space.Nodes[i])))
+                    space.Expand(space.Nodes[i]);
+        }
+        catch (StateSpaceException ex)
+        {
+            StateSpaceError = ex.Message;
+        }
+
+        if (selected != null)
+            SelectedState = space.Nodes.FirstOrDefault(n => Fingerprint(n) == selected) ?? space.Initial;
+        StateGraph = StateGraphLayout.Compute(space);
+    }
+
+    // What a marking looks like: its clock and the tokens on each place, as text. The tokens
+    // of a rebuilt model are values of freshly loaded types, never equal to the old ones, so
+    // markings are compared across a reload by how they are written.
+    private static string Fingerprint(StateNode node)
+        => node.Clock + "\n" + string.Join("\n", node.Space.Places.Select(
+               p => p.Name + "\t" + string.Join("\t", node.MarkingTerms(p))));
+
     private void ExpandLocked(StateNode node)
     {
         try

@@ -29,12 +29,13 @@ public sealed class ModelFileWatcher : BackgroundService
     private readonly string? _modelFile;   // null → catalog mode (no-op)
     private readonly int?    _modelLine;   // editor cursor line (1-based) when launched from the extension
     private readonly string? _project;     // nearest .csproj, null → loose-file Roslyn mode
-    private string? _layoutPath;
 
-    // Last successfully compiled model. It is a prototype only: no session simulates it;
-    // each gets a fresh instance of its class (NewInstance).
+    // Last successfully compiled model: the file's default one (under the cursor, else the
+    // first). It is a prototype only: no session simulates it; each gets a fresh instance
+    // of its class, or of the class it chose among _fileModels (LoadInto).
     private CpnModel? _lastModel;
     private string?   _lastModelName;
+    private IReadOnlyList<Type> _fileModels = [];
 
     private readonly List<SimulationService> _sessions = [];
     private readonly object _sessLock = new();
@@ -51,61 +52,87 @@ public sealed class ModelFileWatcher : BackgroundService
         _modelFile = string.IsNullOrWhiteSpace(raw) ? null : raw;
         _modelLine = int.TryParse(Environment.GetEnvironmentVariable("CSHARPN_MODEL_LINE"), out var l) && l > 0 ? l : null;
         _project   = _modelFile != null && File.Exists(_modelFile) ? ProjectModelLoader.FindProject(_modelFile) : null;
-        _layoutPath = _modelFile != null ? _modelFile + ".layout" : null;
     }
 
     // ── Session registry ──────────────────────────────────────────────────────
 
     public void Register(SimulationService sim)
     {
-        CpnModel? toLoad;
-        string?   name;
+        bool loaded;
         lock (_sessLock)
         {
             _sessions.Add(sim);
-            toLoad = _lastModel;
-            name   = _lastModelName;
+            loaded = _lastModel != null;
         }
-        if (toLoad != null)
+        sim.ChooseFileModel = name => ChooseAsync(sim, name);
+        if (!loaded || _modelFile == null) return;
+
+        sim.ModelFilePath = _modelFile;
+        try
         {
-            if (_modelFile != null)
-            {
-                sim.LayoutFilePath = _layoutPath;
-                sim.ModelFilePath = _modelFile;
-                try
-                {
-                    var text = File.ReadAllText(_modelFile);
-                    sim.SourceMap = BuildSourceMap(text);
-                    sim.VariableDeclarations = SourceLocator.FindVariableDeclarations(text);
-                }
-                catch { /* best effort */ }
-            }
-            try
-            {
-                _ = sim.LoadModelAsync(NewInstance(toLoad), name!, preserveMarking: false);
-            }
-            catch (Exception ex)
-            {
-                _log.LogError(ex, "ModelFileWatcher: could not create {Name} for a new session", name);
-                sim.SetHotError($"Load failed: {ex.Message}");
-            }
+            var text = File.ReadAllText(_modelFile);
+            sim.SourceMap = BuildSourceMap(text);
+            sim.VariableDeclarations = SourceLocator.FindVariableDeclarations(text);
         }
+        catch { /* best effort */ }
+        _ = LoadInto(sim, preserveMarking: false);
     }
 
     /// <summary>
-    /// A new instance of the model class of <paramref name="prototype"/>, in its initial
-    /// state. Both loaders create the model through its parameterless constructor, so the
-    /// same constructor gives every session a model of its own.
+    /// Shows another of the file's models in the session <paramref name="sim"/>; the other
+    /// sessions keep theirs. The choice holds across reloads for as long as the file
+    /// declares the model.
     /// </summary>
-    private static CpnModel NewInstance(CpnModel prototype)
+    public Task ChooseAsync(SimulationService sim, string modelName)
     {
+        sim.ChosenFileModel = modelName;
+        return LoadInto(sim, preserveMarking: false);
+    }
+
+    /// <summary>
+    /// Gives <paramref name="sim"/> a new instance, in its initial state, of the model it
+    /// shows: the one it chose if the file still declares it, else the file's default.
+    /// Both loaders create models through their parameterless constructors, so the same
+    /// constructor gives every session a model of its own.
+    /// </summary>
+    private async Task LoadInto(SimulationService sim, bool preserveMarking)
+    {
+        CpnModel? prototype;
+        string?   defaultName;
+        IReadOnlyList<Type> fileModels;
+        lock (_sessLock)
+        {
+            prototype   = _lastModel;
+            defaultName = _lastModelName;
+            fileModels  = _fileModels;
+        }
+        if (prototype == null) return;
+
+        var chosen = fileModels.FirstOrDefault(t => t.Name == sim.ChosenFileModel);
+        var type   = chosen ?? prototype.GetType();
+        var name   = type == prototype.GetType() ? defaultName! : type.Name;
         try
         {
-            return (CpnModel)Activator.CreateInstance(prototype.GetType(), nonPublic: true)!;
+            CpnModel model;
+            try { model = (CpnModel)Activator.CreateInstance(type, nonPublic: true)!; }
+            catch (System.Reflection.TargetInvocationException ex) when (ex.InnerException != null)
+            {
+                throw ex.InnerException;   // the model's own constructor failed: report that
+            }
+
+            sim.FileModels = fileModels.Count > 1 ? fileModels.Select(t => t.Name).ToList() : [];
+            // A file with several models gets one layout file per model.
+            sim.LayoutFilePath = fileModels.Count > 1 ? $"{_modelFile}.{type.Name}.layout" : _modelFile + ".layout";
+            // A marking is only carried over to a new build of the same model class, not to
+            // the model a session falls back to when its own is gone from the file.
+            bool sameModel = sim.Model?.GetType().FullName == type.FullName;
+            await sim.LoadModelAsync(model, name, preserveMarking && sameModel);
         }
-        catch (System.Reflection.TargetInvocationException ex) when (ex.InnerException != null)
+        catch (Exception ex)
         {
-            throw ex.InnerException;   // the model's own constructor failed: report that
+            // One broken session must not stop the watcher for the others.
+            _log.LogError(ex, "ModelFileWatcher: a session failed to load {Name}", name);
+            sim.SetHotError($"Could not load {name}: {ex.Message}");
         }
     }
 
@@ -211,6 +238,7 @@ public sealed class ModelFileWatcher : BackgroundService
 
         CpnModel? model;
         string    name;
+        IReadOnlyList<Type> fileModels;
         IReadOnlyList<CompileDiagnostic> diagnostics;
 
         if (_project != null)
@@ -231,11 +259,7 @@ public sealed class ModelFileWatcher : BackgroundService
             model       = result.Model;
             name        = result.ModelName ?? Path.GetFileNameWithoutExtension(_modelFile!);
             diagnostics = result.Diagnostics;
-
-            // A file with several models gets one layout file per model.
-            _layoutPath = result.ModelsInFile.Count > 1 && result.ModelName != null
-                ? $"{_modelFile}.{result.ModelName}.layout"
-                : _modelFile + ".layout";
+            fileModels  = result.ModelTypes;
         }
         else
         {
@@ -255,7 +279,11 @@ public sealed class ModelFileWatcher : BackgroundService
 
             var result  = _compiler.Compile(sources);
             model       = result.Model;
-            name        = Path.GetFileNameWithoutExtension(_modelFile!);
+            fileModels  = result.ModelTypes ?? [];
+            // One model is named after its file; among several, each goes by its class name.
+            name        = fileModels.Count > 1 && model != null
+                ? model.GetType().Name
+                : Path.GetFileNameWithoutExtension(_modelFile!);
             diagnostics = result.Diagnostics;
         }
 
@@ -277,6 +305,7 @@ public sealed class ModelFileWatcher : BackgroundService
         {
             _lastModel     = model;
             _lastModelName = name;
+            _fileModels    = fileModels;
         }
 
         SimulationService[] sessions;
@@ -287,20 +316,10 @@ public sealed class ModelFileWatcher : BackgroundService
         _log.LogInformation("ModelFileWatcher: pushing {Name} to {Count} session(s)", name, sessions.Length);
         foreach (var sim in sessions)
         {
-            sim.LayoutFilePath = _layoutPath;
             sim.ModelFilePath = _modelFile;
             sim.SourceMap = sourceMap;
             sim.VariableDeclarations = variableDeclarations;
-            try
-            {
-                await sim.LoadModelAsync(NewInstance(model), name, preserveMarking: true);
-            }
-            catch (Exception ex)
-            {
-                // One broken session must not stop the watcher for the others.
-                _log.LogError(ex, "ModelFileWatcher: a session failed to load {Name}", name);
-                sim.SetHotError($"Reload failed: {ex.Message}");
-            }
+            await LoadInto(sim, preserveMarking: true);
         }
     }
 

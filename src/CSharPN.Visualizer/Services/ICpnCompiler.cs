@@ -9,9 +9,11 @@ public sealed record CompileDiagnostic(
     int Line,
     int Column);
 
+/// <param name="ModelTypes">Every model class the sources declare, the one of <paramref name="Model"/> included.</param>
 public sealed record CompileResult(
     CpnModel? Model,
-    IReadOnlyList<CompileDiagnostic> Diagnostics);
+    IReadOnlyList<CompileDiagnostic> Diagnostics,
+    IReadOnlyList<Type>? ModelTypes = null);
 
 /// <summary>
 /// Optional service — registered only on the Server host.

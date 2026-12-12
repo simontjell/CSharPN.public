@@ -75,6 +75,21 @@ public sealed partial class SimulationService : IAsyncDisposable
     /// </summary>
     public bool HideModelSelector { get; set; }
 
+    /// <summary>
+    /// The models the watched file declares, by class name. With more than one the UI
+    /// offers them in a dropdown. Set by <c>ModelFileWatcher</c>.
+    /// </summary>
+    public IReadOnlyList<string> FileModels { get; set; } = [];
+
+    /// <summary>
+    /// The model of <see cref="FileModels"/> this session chose; null until the user
+    /// chooses, when the file's default model (the one under the editor's cursor) is shown.
+    /// </summary>
+    public string? ChosenFileModel { get; set; }
+
+    /// <summary>Switches this session to another model of <see cref="FileModels"/>.</summary>
+    public Func<string, Task>? ChooseFileModel { get; set; }
+
     // ── Notification ──────────────────────────────────────────────────────────
 
     /// <summary>
@@ -120,8 +135,13 @@ public sealed partial class SimulationService : IAsyncDisposable
 
             RefreshEnabled();
 
-            // The state graph belongs to the model that was replaced: start it afresh.
-            if (Mode == ViewMode.StateSpace) StartStateSpaceLocked();
+            // The state graph belongs to the model that was replaced. A reload of the same
+            // model draws it again unfolded as far as it was; another model starts afresh.
+            if (Mode == ViewMode.StateSpace)
+            {
+                if (preserveMarking) ReloadStateSpaceLocked();
+                else StartStateSpaceLocked();
+            }
         }
         finally { _lock.Release(); }
 

@@ -111,10 +111,12 @@ public sealed class CpnRoslynCompiler : ICpnCompiler
         ms.Seek(0, SeekOrigin.Begin);
         var asm = AssemblyLoadContext.Default.LoadFromStream(ms);
 
-        var modelType = asm.GetTypes()
-            .FirstOrDefault(t => t.IsSubclassOf(typeof(CpnModel))
-                              && !t.IsAbstract
-                              && !t.IsSubclassOf(typeof(CpnPage)));
+        var modelTypes = asm.GetTypes()
+            .Where(t => t.IsSubclassOf(typeof(CpnModel))
+                     && !t.IsAbstract
+                     && !t.IsSubclassOf(typeof(CpnPage)))
+            .ToList();
+        var modelType = modelTypes.FirstOrDefault();
 
         if (modelType == null)
         {
@@ -128,7 +130,7 @@ public sealed class CpnRoslynCompiler : ICpnCompiler
         try
         {
             var model = (CpnModel)Activator.CreateInstance(modelType)!;
-            return new CompileResult(model, diagnostics);
+            return new CompileResult(model, diagnostics, modelTypes);
         }
         catch (Exception ex)
         {
