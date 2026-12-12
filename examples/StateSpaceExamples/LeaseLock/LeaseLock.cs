@@ -24,7 +24,7 @@ namespace StateSpaceExamples.Locking;
 /// which keeps the state space finite.
 /// </para>
 /// </remarks>
-public class LeaseLock : TimedCpnModel
+public abstract class LeaseLock : TimedCpnModel
 {
     public const int LeaseTime = 3;
     public const int WriteTime = 1;
