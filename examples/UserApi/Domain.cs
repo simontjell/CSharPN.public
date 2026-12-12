@@ -106,62 +106,35 @@ public sealed class UserDb : IEquatable<UserDb>
 /// <summary>Immutable snapshot of all outstanding reset tokens, carried as a single CPN token.</summary>
 public sealed class ResetDb : IEquatable<ResetDb>
 {
-    public static readonly ResetDb Empty = new(ImmutableSortedDictionary<string, string>.Empty, 0);
+    public static readonly ResetDb Empty = new(ImmutableSortedDictionary<string, string>.Empty);
 
     private readonly ImmutableSortedDictionary<string, string> _emailByToken;
 
-    /// <summary>Order-independent hash, maintained incrementally — see <see cref="UserDb"/>.</summary>
-    private readonly int _hash;
-
-    private ResetDb(ImmutableSortedDictionary<string, string> emailByToken, int hash)
-    {
-        _emailByToken = emailByToken;
-        _hash         = hash;
-    }
-
-    private static int EntryHash(string token, string email) => HashCode.Combine(token, email);
+    private ResetDb(ImmutableSortedDictionary<string, string> emailByToken)
+        => _emailByToken = emailByToken;
 
     /// <summary>The email a reset token was issued for, or null when the token is unknown.</summary>
     public string? EmailFor(string token)
         => _emailByToken.TryGetValue(token, out var email) ? email : null;
 
-    public ResetDb Issue(string email, string token)
-    {
-        unchecked
-        {
-            int hash = _hash;
-            if (_emailByToken.TryGetValue(token, out var existing))
-            {
-                if (existing == email) return this;
-                hash -= EntryHash(token, existing);
-            }
-            hash += EntryHash(token, email);
-            return new ResetDb(_emailByToken.SetItem(token, email), hash);
-        }
-    }
-
-    public ResetDb Revoke(string token)
-    {
-        unchecked
-        {
-            if (!_emailByToken.TryGetValue(token, out var existing)) return this;
-            return new ResetDb(_emailByToken.Remove(token), _hash - EntryHash(token, existing));
-        }
-    }
+    public ResetDb Issue (string email, string token) => new(_emailByToken.SetItem(token, email));
+    public ResetDb Revoke(string token)               => new(_emailByToken.Remove(token));
 
     public IEnumerable<ResetToken> All => _emailByToken.Select(kv => new ResetToken(kv.Value, kv.Key));
     public int Count => _emailByToken.Count;
 
     public bool Equals(ResetDb? other)
         => other is not null
-        && (ReferenceEquals(this, other)
-            || (_hash == other._hash
-             && _emailByToken.Count == other._emailByToken.Count
-             && _emailByToken.SequenceEqual(other._emailByToken)));
+        && (ReferenceEquals(this, other) || _emailByToken.SequenceEqual(other._emailByToken));
 
     public override bool Equals(object? obj) => Equals(obj as ResetDb);
 
-    public override int GetHashCode() => _hash;
+    public override int GetHashCode()
+    {
+        var hash = new HashCode();
+        foreach (var kv in _emailByToken) { hash.Add(kv.Key); hash.Add(kv.Value); }
+        return hash.ToHashCode();
+    }
 
     public override string ToString() => UserDb.Render(_emailByToken.Values, Count, "pending resets");
 }
